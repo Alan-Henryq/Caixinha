@@ -16,10 +16,12 @@ import {
 import {
   AdminPermissions,
   Caixinha,
+  CaixinhaDirectoryItem,
   CaixinhaRules,
   CaixinhaStatus,
   DEFAULT_ADMIN_PERMISSIONS,
   EMPTY_OFFICIAL_PIX,
+  JoinRequest,
   LedgerEntry,
   Loan,
   LoanSchedule,
@@ -150,6 +152,8 @@ export async function fetchAccessibleCaixinhas(
       const caixinhas = cSnap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<Caixinha, 'id'>) }))
         .sort((a, b) => b.year - a.year || a.name.localeCompare(b.name));
+      // Mantém o catálogo leve de seleção de pré-cadastro sincronizado para caixinhas já existentes
+      syncCaixinhaDirectory(caixinhas).catch(() => {});
       return { caixinhas, memberships };
     }
 
@@ -172,6 +176,53 @@ export async function fetchAccessibleCaixinhas(
   }
 }
 
+export async function syncCaixinhaDirectory(caixinhas: Caixinha[]): Promise<void> {
+  if (caixinhas.length === 0) return;
+  try {
+    const dSnap = await getDocs(query(collection(db, 'caixinhaDirectory'), limit(100)));
+    const existing = new Map<string, { name: string; year: number; status: CaixinhaStatus }>();
+    dSnap.docs.forEach((d) => {
+      const data = d.data() as Omit<CaixinhaDirectoryItem, 'id'>;
+      existing.set(d.id, { name: data.name, year: data.year, status: data.status });
+    });
+
+    const batch = writeBatch(db);
+    let dirty = false;
+    const now = serverTimestamp();
+
+    for (const c of caixinhas) {
+      const cur = existing.get(c.id);
+      if (!cur || cur.name !== c.name || cur.year !== c.year || cur.status !== c.status) {
+        batch.set(doc(db, 'caixinhaDirectory', c.id), {
+          name: c.name.trim().slice(0, 120),
+          year: c.year,
+          status: c.status,
+          updatedAt: now,
+        });
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      await batch.commit();
+    }
+  } catch {
+    // non-fatal background sync
+  }
+}
+
+export async function fetchActiveCaixinhaDirectory(): Promise<CaixinhaDirectoryItem[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'caixinhaDirectory'), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CaixinhaDirectoryItem, 'id'>) }))
+      .filter((c) => c.status === 'active')
+      .sort((a, b) => b.year - a.year || a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'caixinhaDirectory');
+  }
+}
+
 export async function createCaixinha(input: {
   name: string;
   year: number;
@@ -185,9 +236,12 @@ export async function createCaixinha(input: {
   const id = generateSafeId('cx');
   const normEmail = normalizeEmail(input.creatorEmail);
   const path = `caixinhas/${id}`;
+  const cleanName = input.name.trim().slice(0, 120);
   try {
-    await setDoc(doc(db, 'caixinhas', id), {
-      name: input.name.trim().slice(0, 120),
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+    batch.set(doc(db, 'caixinhas', id), {
+      name: cleanName,
       year: input.year,
       status: 'active' as CaixinhaStatus,
       createdBy: input.creatorUid,
@@ -199,9 +253,16 @@ export async function createCaixinha(input: {
         ...EMPTY_OFFICIAL_PIX,
         ...input.officialPix,
       },
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: now,
+      updatedAt: now,
     });
+    batch.set(doc(db, 'caixinhaDirectory', id), {
+      name: cleanName,
+      year: input.year,
+      status: 'active' as CaixinhaStatus,
+      updatedAt: now,
+    });
+    await batch.commit();
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -223,13 +284,30 @@ export async function updateCaixinha(
 ): Promise<void> {
   const path = `caixinhas/${caixinhaId}`;
   try {
+    const now = serverTimestamp();
     await updateDoc(
       doc(db, 'caixinhas', caixinhaId),
       stripUndefined({
         ...payload,
-        updatedAt: serverTimestamp(),
+        updatedAt: now,
       })
     );
+    if (payload.name !== undefined || payload.year !== undefined || payload.status !== undefined) {
+      try {
+        const snap = await getDoc(doc(db, 'caixinhas', caixinhaId));
+        if (snap.exists()) {
+          const data = snap.data() as Omit<Caixinha, 'id'>;
+          await setDoc(doc(db, 'caixinhaDirectory', caixinhaId), {
+            name: data.name.trim().slice(0, 120),
+            year: data.year,
+            status: data.status,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // non-fatal directory sync
+      }
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -238,6 +316,11 @@ export async function updateCaixinha(
 export async function deleteCaixinhaDoc(caixinhaId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'caixinhas', caixinhaId));
+    try {
+      await deleteDoc(doc(db, 'caixinhaDirectory', caixinhaId));
+    } catch {
+      // ignore if not present
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `caixinhas/${caixinhaId}`);
   }
@@ -322,8 +405,25 @@ export async function generateScheduleForMember(
 ): Promise<void> {
   if (member.quotas <= 0) return;
   const rules = caixinha.rules;
-  const batch = writeBatch(db);
   const now = serverTimestamp();
+
+  // Busca lançamentos já existentes para não sobrescrever createdAt nem pagamentos já feitos
+  const existingIds = new Set<string>();
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'caixinhas', caixinha.id, 'ledger'),
+        where('memberId', '==', member.id),
+        limit(500)
+      )
+    );
+    snap.docs.forEach((d) => existingIds.add(d.id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `caixinhas/${caixinha.id}/ledger`);
+  }
+
+  const batch = writeBatch(db);
+  let hasWrites = false;
 
   // 1. Mensalidades (1 por mês, multiplicada pelas cotas)
   for (let i = 0; i < rules.installmentCount; i++) {
@@ -332,6 +432,7 @@ export async function generateScheduleForMember(
     const month = (totalMonthIndex % 12) + 1;
     const dueDate = buildIsoDate(year, month, rules.dueDay);
     const entryId = `inst_${member.id}_${year}_${String(month).padStart(2, '0')}`;
+    if (existingIds.has(entryId)) continue;
     const ref = doc(db, 'caixinhas', caixinha.id, 'ledger', entryId);
     batch.set(ref, {
       memberId: member.id,
@@ -349,6 +450,7 @@ export async function generateScheduleForMember(
       createdAt: now,
       updatedAt: now,
     });
+    hasWrites = true;
   }
 
   // 2. Meta mínima de juros (parcelas configuráveis)
@@ -363,6 +465,7 @@ export async function generateScheduleForMember(
       const refYear = Number(yStr) || caixinha.year;
       const refMonth = Number(mStr) || 6;
       const entryId = `minint_${member.id}_${i + 1}`;
+      if (existingIds.has(entryId)) continue;
       const ref = doc(db, 'caixinhas', caixinha.id, 'ledger', entryId);
       const amount =
         i === rules.minInterestInstallmentCount - 1
@@ -384,6 +487,7 @@ export async function generateScheduleForMember(
         createdAt: now,
         updatedAt: now,
       });
+      hasWrites = true;
     }
   }
 
@@ -393,6 +497,7 @@ export async function generateScheduleForMember(
       if (m < 1 || m > 12) continue;
       const dueDate = buildIsoDate(caixinha.year, m, rules.dueDay);
       const entryId = `raffle_${member.id}_${caixinha.year}_${String(m).padStart(2, '0')}`;
+      if (existingIds.has(entryId)) continue;
       const ref = doc(db, 'caixinhas', caixinha.id, 'ledger', entryId);
       batch.set(ref, {
         memberId: member.id,
@@ -410,8 +515,11 @@ export async function generateScheduleForMember(
         createdAt: now,
         updatedAt: now,
       });
+      hasWrites = true;
     }
   }
+
+  if (!hasWrites) return;
 
   try {
     await batch.commit();
@@ -440,45 +548,100 @@ export async function addMemberToCaixinha(
 ): Promise<Member> {
   const normEmail = normalizeEmail(input.email);
   const memberId = getMemberDocId(normEmail);
+  const memberRef = doc(db, 'caixinhas', caixinha.id, 'members', memberId);
+  const msId = normEmail ? getMembershipDocId(caixinha.id, memberId) : '';
+  const msRef = normEmail ? doc(db, 'memberships', msId) : null;
+
+  // Verifica se membro/vínculo já existe para evitar sobrescrever createdAt (o que gerava PERMISSION_DENIED)
+  let memberExists = false;
+  let existingRole: MemberRole = input.role;
+  let msExists = false;
+  try {
+    const mSnap = await getDoc(memberRef);
+    memberExists = mSnap.exists();
+    if (memberExists) {
+      existingRole = ((mSnap.data() as Partial<Member>)?.role || 'member') as MemberRole;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `caixinhas/${caixinha.id}/members/${memberId}`);
+  }
+  if (msRef) {
+    try {
+      const msSnap = await getDoc(msRef);
+      msExists = msSnap.exists();
+    } catch {
+      // Para admin não-master, resource == null em memberships/{id} recusa get; se existir na caixinha, a leitura teria passado.
+      msExists = false;
+    }
+  }
+
   const batch = writeBatch(db);
   const now = serverTimestamp();
 
-  const memberPayload = stripUndefined({
-    name: input.name.trim().slice(0, 120),
-    email: normEmail,
-    phone: (input.phone || '').trim().slice(0, 30),
-    role: input.role,
-    quotas: Math.max(0, Math.min(50, Math.floor(input.quotas))),
-    status: 'active' as MemberStatus,
-    joinedAt: todayISO(),
-    hasWonRaffle: false,
-    wonRaffleCount: 0,
-    pix1Type: input.pix1Type,
-    pix1Key: input.pix1Key.trim().slice(0, 140),
-    pix1Bank: input.pix1Bank.trim().slice(0, 80),
-    pix2Type: input.pix2Type,
-    pix2Key: input.pix2Key.trim().slice(0, 140),
-    pix2Bank: input.pix2Bank.trim().slice(0, 80),
-    notes: (input.notes || '').trim().slice(0, 500),
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  batch.set(doc(db, 'caixinhas', caixinha.id, 'members', memberId), memberPayload);
-
-  if (normEmail) {
-    const msId = getMembershipDocId(caixinha.id, memberId);
-    batch.set(doc(db, 'memberships', msId), {
+  if (memberExists) {
+    const updatePayload = stripUndefined({
+      name: input.name.trim().slice(0, 120),
       email: normEmail,
-      caixinhaId: caixinha.id,
-      caixinhaName: caixinha.name,
-      caixinhaYear: caixinha.year,
-      memberId,
+      phone: (input.phone || '').trim().slice(0, 30),
+      role: input.role || existingRole,
+      quotas: Math.max(0, Math.min(50, Math.floor(input.quotas))),
+      status: 'active' as MemberStatus,
+      pix1Type: input.pix1Type,
+      pix1Key: input.pix1Key.trim().slice(0, 140),
+      pix1Bank: input.pix1Bank.trim().slice(0, 80),
+      pix2Type: input.pix2Type,
+      pix2Key: input.pix2Key.trim().slice(0, 140),
+      pix2Bank: input.pix2Bank.trim().slice(0, 80),
+      notes: (input.notes || '').trim().slice(0, 500),
+      updatedAt: now,
+    });
+    batch.update(memberRef, updatePayload);
+  } else {
+    const memberPayload = stripUndefined({
+      name: input.name.trim().slice(0, 120),
+      email: normEmail,
+      phone: (input.phone || '').trim().slice(0, 30),
       role: input.role,
-      status: 'active',
+      quotas: Math.max(0, Math.min(50, Math.floor(input.quotas))),
+      status: 'active' as MemberStatus,
+      joinedAt: todayISO(),
+      hasWonRaffle: false,
+      wonRaffleCount: 0,
+      pix1Type: input.pix1Type,
+      pix1Key: input.pix1Key.trim().slice(0, 140),
+      pix1Bank: input.pix1Bank.trim().slice(0, 80),
+      pix2Type: input.pix2Type,
+      pix2Key: input.pix2Key.trim().slice(0, 140),
+      pix2Bank: input.pix2Bank.trim().slice(0, 80),
+      notes: (input.notes || '').trim().slice(0, 500),
       createdAt: now,
       updatedAt: now,
     });
+    batch.set(memberRef, memberPayload);
+  }
+
+  if (normEmail && msRef) {
+    if (msExists) {
+      batch.update(msRef, {
+        caixinhaName: caixinha.name,
+        caixinhaYear: caixinha.year,
+        role: input.role || existingRole,
+        status: 'active',
+        updatedAt: now,
+      });
+    } else {
+      batch.set(msRef, {
+        email: normEmail,
+        caixinhaId: caixinha.id,
+        caixinhaName: caixinha.name,
+        caixinhaYear: caixinha.year,
+        memberId,
+        role: input.role,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
 
     if (input.role === 'admin' && !caixinha.adminEmails.includes(normEmail) && caixinha.adminEmails.length < 10) {
       batch.update(doc(db, 'caixinhas', caixinha.id), {
@@ -488,18 +651,19 @@ export async function addMemberToCaixinha(
     }
   }
 
+  let createdMember: Member;
   try {
     await batch.commit();
-    const freshSnap = await getDoc(doc(db, 'caixinhas', caixinha.id, 'members', memberId));
-    const createdMember = { id: freshSnap.id, ...(freshSnap.data() as Omit<Member, 'id'>) };
-
-    if (input.generateSchedule && createdMember.quotas > 0) {
-      await generateScheduleForMember(caixinha, createdMember);
-    }
-    return createdMember;
+    const freshSnap = await getDoc(memberRef);
+    createdMember = { id: freshSnap.id, ...(freshSnap.data() as Omit<Member, 'id'>) };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/members/${memberId}`);
   }
+
+  if (input.generateSchedule && createdMember.quotas > 0) {
+    await generateScheduleForMember(caixinha, createdMember);
+  }
+  return createdMember;
 }
 
 export async function updateMemberInCaixinha(
@@ -1095,4 +1259,315 @@ export async function addRaffleWinner(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinhaId}/raffles/${raffle.id}`);
   }
+}
+
+export async function fetchMyJoinRequests(uid: string): Promise<JoinRequest[]> {
+  try {
+    const q = query(collection(db, 'joinRequests'), where('uid', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<JoinRequest, 'id'>) }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'joinRequests');
+  }
+}
+
+export async function fetchJoinRequestsForCaixinha(caixinhaId: string): Promise<JoinRequest[]> {
+  try {
+    const q = query(
+      collection(db, 'joinRequests'),
+      where('caixinhaId', '==', caixinhaId),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<JoinRequest, 'id'>) }))
+      .sort((a, b) => {
+        if (a.status === 'pending' && b.status !== 'pending') return -1;
+        if (a.status !== 'pending' && b.status === 'pending') return 1;
+        return (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'joinRequests');
+  }
+}
+
+export async function fetchAllJoinRequestsForMaster(): Promise<JoinRequest[]> {
+  try {
+    const q = query(collection(db, 'joinRequests'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<JoinRequest, 'id'>) }))
+      .sort((a, b) => {
+        if (a.status === 'pending' && b.status !== 'pending') return -1;
+        if (a.status !== 'pending' && b.status === 'pending') return 1;
+        return (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'joinRequests');
+  }
+}
+
+export async function createJoinRequest(input: {
+  uid: string;
+  email: string;
+  name: string;
+  phone: string;
+  caixinhaId: string;
+  caixinhaName: string;
+  caixinhaYear: number;
+  requestedQuotas: number;
+  pix1Type: PixKeyType;
+  pix1Key: string;
+  pix1Bank: string;
+  pix2Type: PixKeyType;
+  pix2Key: string;
+  pix2Bank: string;
+  notes: string;
+}): Promise<string> {
+  const id = generateSafeId('jr');
+  const normEmail = normalizeEmail(input.email);
+  const path = `joinRequests/${id}`;
+  const cleanName = input.name.trim().slice(0, 120);
+  const cleanPhone = (input.phone || '').trim().slice(0, 30);
+  const cleanPix1Key = input.pix1Key.trim().slice(0, 140);
+  const cleanPix1Bank = input.pix1Bank.trim().slice(0, 80);
+  const cleanPix2Key = input.pix2Key.trim().slice(0, 140);
+  const cleanPix2Bank = input.pix2Bank.trim().slice(0, 80);
+  try {
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+    batch.set(doc(db, 'joinRequests', id), stripUndefined({
+      uid: input.uid,
+      name: cleanName,
+      email: normEmail,
+      phone: cleanPhone,
+      caixinhaId: input.caixinhaId,
+      caixinhaName: input.caixinhaName.trim().slice(0, 120),
+      caixinhaYear: input.caixinhaYear,
+      requestedQuotas: Math.max(1, Math.min(50, Math.floor(input.requestedQuotas))),
+      pix1Type: input.pix1Type,
+      pix1Key: cleanPix1Key,
+      pix1Bank: cleanPix1Bank,
+      pix2Type: input.pix2Type,
+      pix2Key: cleanPix2Key,
+      pix2Bank: cleanPix2Bank,
+      notes: (input.notes || '').trim().slice(0, 500),
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    }));
+    // Mantém o perfil global do usuário sincronizado com os dados de pré-cadastro
+    batch.update(doc(db, 'users', input.uid), stripUndefined({
+      displayName: cleanName,
+      phone: cleanPhone,
+      pix1Type: input.pix1Type,
+      pix1Key: cleanPix1Key,
+      pix1Bank: cleanPix1Bank,
+      pix2Type: input.pix2Type,
+      pix2Key: cleanPix2Key,
+      pix2Bank: cleanPix2Bank,
+      updatedAt: now,
+    }));
+    await batch.commit();
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateJoinRequestDetails(
+  requestId: string,
+  updates: {
+    name: string;
+    phone: string;
+    requestedQuotas: number;
+    pix1Type: PixKeyType;
+    pix1Key: string;
+    pix1Bank: string;
+    pix2Type: PixKeyType;
+    pix2Key: string;
+    pix2Bank: string;
+    notes: string;
+  }
+): Promise<void> {
+  const path = `joinRequests/${requestId}`;
+  try {
+    await updateDoc(
+      doc(db, 'joinRequests', requestId),
+      stripUndefined({
+        name: updates.name.trim().slice(0, 120),
+        phone: (updates.phone || '').trim().slice(0, 30),
+        requestedQuotas: Math.max(1, Math.min(50, Math.floor(updates.requestedQuotas))),
+        pix1Type: updates.pix1Type,
+        pix1Key: updates.pix1Key.trim().slice(0, 140),
+        pix1Bank: updates.pix1Bank.trim().slice(0, 80),
+        pix2Type: updates.pix2Type,
+        pix2Key: updates.pix2Key.trim().slice(0, 140),
+        pix2Bank: updates.pix2Bank.trim().slice(0, 80),
+        notes: (updates.notes || '').trim().slice(0, 500),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function reassignJoinRequestCaixinha(
+  requestId: string,
+  target: { id: string; name: string; year: number }
+): Promise<void> {
+  const path = `joinRequests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'joinRequests', requestId), {
+      caixinhaId: target.id,
+      caixinhaName: target.name.trim().slice(0, 120),
+      caixinhaYear: target.year,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function approveJoinRequest(
+  caixinha: Caixinha,
+  request: JoinRequest,
+  overrides: {
+    name: string;
+    phone: string;
+    role: MemberRole;
+    quotas: number;
+    pix1Type: PixKeyType;
+    pix1Key: string;
+    pix1Bank: string;
+    pix2Type: PixKeyType;
+    pix2Key: string;
+    pix2Bank: string;
+    notes: string;
+    generateSchedule: boolean;
+  }
+): Promise<Member> {
+  const member = await addMemberToCaixinha(caixinha, {
+    name: overrides.name,
+    email: request.email,
+    phone: overrides.phone,
+    role: overrides.role,
+    quotas: overrides.quotas,
+    pix1Type: overrides.pix1Type,
+    pix1Key: overrides.pix1Key,
+    pix1Bank: overrides.pix1Bank,
+    pix2Type: overrides.pix2Type,
+    pix2Key: overrides.pix2Key,
+    pix2Bank: overrides.pix2Bank,
+    notes: overrides.notes,
+    generateSchedule: overrides.generateSchedule,
+  });
+
+  const path = `joinRequests/${request.id}`;
+  try {
+    await updateDoc(
+      doc(db, 'joinRequests', request.id),
+      stripUndefined({
+        name: overrides.name.trim().slice(0, 120),
+        phone: (overrides.phone || '').trim().slice(0, 30),
+        requestedQuotas: Math.max(1, Math.min(50, Math.floor(overrides.quotas))),
+        pix1Type: overrides.pix1Type,
+        pix1Key: overrides.pix1Key.trim().slice(0, 140),
+        pix1Bank: overrides.pix1Bank.trim().slice(0, 80),
+        pix2Type: overrides.pix2Type,
+        pix2Key: overrides.pix2Key.trim().slice(0, 140),
+        pix2Bank: overrides.pix2Bank.trim().slice(0, 80),
+        notes: (overrides.notes || '').trim().slice(0, 500),
+        status: 'approved',
+        reviewedByUid: auth.currentUser?.uid || '',
+        reviewedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+
+  return member;
+}
+
+export async function rejectJoinRequest(requestId: string, reason: string): Promise<void> {
+  const path = `joinRequests/${requestId}`;
+  try {
+    await updateDoc(
+      doc(db, 'joinRequests', requestId),
+      stripUndefined({
+        status: 'rejected',
+        rejectionReason: reason.trim().slice(0, 300),
+        reviewedByUid: auth.currentUser?.uid || '',
+        reviewedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteJoinRequest(requestId: string): Promise<void> {
+  const path = `joinRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'joinRequests', requestId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchMembersForCaixinha(caixinhaId: string): Promise<Member[]> {
+  const path = `caixinhas/${caixinhaId}/members`;
+  try {
+    const snap = await getDocs(query(collection(db, 'caixinhas', caixinhaId, 'members'), limit(200)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Member, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function importMembersFromCaixinha(
+  targetCaixinha: Caixinha,
+  items: Array<{ source: Member; quotas: number }>,
+  options: {
+    generateSchedule: boolean;
+  }
+): Promise<{ imported: number; failed: number; lastError: string }> {
+  let imported = 0;
+  let failed = 0;
+  let lastError = '';
+
+  for (const item of items) {
+    try {
+      await addMemberToCaixinha(targetCaixinha, {
+        name: item.source.name,
+        email: item.source.email || '',
+        phone: item.source.phone || '',
+        // Importação entre ciclos sempre entra como participante; promoção para admin continua exclusiva do Master.
+        role: 'member',
+        quotas: Math.max(0, Math.min(50, Math.floor(item.quotas))),
+        pix1Type: item.source.pix1Type || '',
+        pix1Key: item.source.pix1Key || '',
+        pix1Bank: item.source.pix1Bank || '',
+        pix2Type: item.source.pix2Type || '',
+        pix2Key: item.source.pix2Key || '',
+        pix2Bank: item.source.pix2Bank || '',
+        notes: item.source.notes || '',
+        generateSchedule: options.generateSchedule,
+      });
+      imported += 1;
+    } catch (err) {
+      failed += 1;
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return { imported, failed, lastError };
 }

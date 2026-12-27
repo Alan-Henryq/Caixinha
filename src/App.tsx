@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Sun,
   Ticket,
+  UserPlus,
   Users,
   Wallet,
   X,
@@ -23,10 +24,14 @@ import {
 import {
   AppSection,
   Caixinha,
+  CaixinhaDirectoryItem,
+  JoinRequest,
   LedgerEntry,
   Loan,
   LoanSchedule,
   Member,
+  MemberRole,
+  PixKeyType,
   Raffle,
   Receipt,
   UserProfile,
@@ -36,25 +41,36 @@ import {
   addCustomLedgerEntry,
   addMemberToCaixinha,
   addRaffleWinner,
+  approveJoinRequest,
   cancelLoanSchedule,
   convertScheduleToLoan,
   createCaixinha,
+  createJoinRequest,
   createLoan,
   createLoanSchedule,
   createRaffle,
   deleteCaixinhaDoc,
+  deleteJoinRequest,
   deleteMemberDoc,
   ensureUserProfile,
   fetchAccessibleCaixinhas,
+  fetchActiveCaixinhaDirectory,
+  fetchAllJoinRequestsForMaster,
   fetchAllUsersForMaster,
+  fetchJoinRequestsForCaixinha,
+  fetchMyJoinRequests,
   fetchReceipts,
   generateScheduleForMember,
+  importMembersFromCaixinha,
   loadCaixinhaBundle,
   markLedgerEntryPaid,
+  reassignJoinRequestCaixinha,
+  rejectJoinRequest,
   reviewReceipt,
   settleLoan,
   submitPaymentReceipt,
   updateCaixinha,
+  updateJoinRequestDetails,
   updateMemberInCaixinha,
   updateOwnMemberPix,
   updateUserProfile,
@@ -75,6 +91,7 @@ import { RafflesView } from './components/RafflesView';
 import { ClosingView } from './components/ClosingView';
 import { MasterAdminsView, SettingsView } from './components/SettingsAndMasterView';
 import { MyProfileView } from './components/MyProfileView';
+import { PreRegisterView } from './components/PreRegisterView';
 import { AboutView } from './components/AboutView';
 import { EmailVerificationView } from './components/EmailVerificationView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -105,6 +122,10 @@ function MainApp() {
   const [raffles, setRaffles] = useState<Raffle[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [caixinhaDirectory, setCaixinhaDirectory] = useState<CaixinhaDirectoryItem[]>([]);
+  const [myJoinRequests, setMyJoinRequests] = useState<JoinRequest[]>([]);
+  const [activeJoinRequests, setActiveJoinRequests] = useState<JoinRequest[]>([]);
+  const [allJoinRequests, setAllJoinRequests] = useState<JoinRequest[]>([]);
 
   const [section, setSection] = useState<AppSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -174,6 +195,17 @@ function MainApp() {
     );
   }, [activeCaixinha, firebaseUser, isMaster, userEmail]);
 
+  const importableCaixinhas = useMemo(() => {
+    if (!activeCaixinha || !firebaseUser) return [];
+    return caixinhas.filter(
+      (c) =>
+        c.id !== activeCaixinha.id &&
+        (isMaster ||
+          c.adminEmails.includes(userEmail) ||
+          c.adminUids.includes(firebaseUser.uid))
+    );
+  }, [caixinhas, activeCaixinha, firebaseUser, isMaster, userEmail]);
+
   const currentMember = useMemo(() => {
     if (!userEmail) return null;
     return members.find((m) => m.email === userEmail) || null;
@@ -193,8 +225,14 @@ function MainApp() {
       if (!firebaseUser || !userEmail) return;
       setLoadingWorkspace(true);
       try {
-        const res = await fetchAccessibleCaixinhas(userEmail, isMaster);
+        const [res, dir, myReqs] = await Promise.all([
+          fetchAccessibleCaixinhas(userEmail, isMaster),
+          fetchActiveCaixinhaDirectory().catch(() => [] as CaixinhaDirectoryItem[]),
+          fetchMyJoinRequests(firebaseUser.uid).catch(() => [] as JoinRequest[]),
+        ]);
         setCaixinhas(res.caixinhas);
+        setCaixinhaDirectory(dir);
+        setMyJoinRequests(myReqs);
         if (selectId && res.caixinhas.some((c) => c.id === selectId)) {
           setActiveCaixinhaId(selectId);
         } else if (res.caixinhas.length > 0) {
@@ -203,8 +241,12 @@ function MainApp() {
           );
         }
         if (isMaster) {
-          const users = await fetchAllUsersForMaster();
+          const [users, masterReqs] = await Promise.all([
+            fetchAllUsersForMaster(),
+            fetchAllJoinRequestsForMaster().catch(() => [] as JoinRequest[]),
+          ]);
           setAllUsers(users);
+          setAllJoinRequests(masterReqs);
         }
       } catch (err) {
         notify(parseFirestoreErrorMessage(err), 'error');
@@ -229,13 +271,17 @@ function MainApp() {
       setSchedules([]);
       setRaffles([]);
       setReceipts([]);
+      setActiveJoinRequests([]);
       return;
     }
     setLoadingWorkspace(true);
     try {
-      const [bundle, recs] = await Promise.all([
+      const [bundle, recs, cxReqs] = await Promise.all([
         loadCaixinhaBundle(activeCaixinha.id, userEmail, isAdminOfActive),
         fetchReceipts(activeCaixinha.id, userEmail, isAdminOfActive),
+        isAdminOfActive
+          ? fetchJoinRequestsForCaixinha(activeCaixinha.id).catch(() => [] as JoinRequest[])
+          : Promise.resolve([] as JoinRequest[]),
       ]);
       setMembers(bundle.members);
       setLedger(bundle.ledger);
@@ -243,6 +289,7 @@ function MainApp() {
       setSchedules(bundle.schedules);
       setRaffles(bundle.raffles);
       setReceipts(recs);
+      setActiveJoinRequests(cxReqs);
     } catch (err) {
       notify(parseFirestoreErrorMessage(err), 'error');
     } finally {
@@ -256,9 +303,115 @@ function MainApp() {
     }
   }, [activeCaixinha?.id, isAdminOfActive, refreshActiveData]);
 
+  const handleEditJoinRequest = useCallback(
+    async (
+      requestId: string,
+      updates: {
+        name: string;
+        phone: string;
+        requestedQuotas: number;
+        pix1Type: PixKeyType;
+        pix1Key: string;
+        pix1Bank: string;
+        pix2Type: PixKeyType;
+        pix2Key: string;
+        pix2Bank: string;
+        notes: string;
+      }
+    ) => {
+      try {
+        await updateJoinRequestDetails(requestId, updates);
+        notify('Pré-cadastro atualizado.');
+        await Promise.all([refreshCaixinhas(activeCaixinha?.id), refreshActiveData()]);
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      }
+    },
+    [activeCaixinha?.id, notify, refreshActiveData, refreshCaixinhas]
+  );
+
+  const handleApproveJoinRequest = useCallback(
+    async (
+      targetCaixinha: Caixinha,
+      request: JoinRequest,
+      overrides: {
+        name: string;
+        phone: string;
+        role: MemberRole;
+        quotas: number;
+        pix1Type: PixKeyType;
+        pix1Key: string;
+        pix1Bank: string;
+        pix2Type: PixKeyType;
+        pix2Key: string;
+        pix2Bank: string;
+        notes: string;
+        generateSchedule: boolean;
+      }
+    ) => {
+      try {
+        await approveJoinRequest(targetCaixinha, request, overrides);
+        notify(`${overrides.name} aprovado(a) e vinculado(a) à caixinha "${targetCaixinha.name}"!`);
+        await Promise.all([refreshCaixinhas(activeCaixinha?.id), refreshActiveData()]);
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      }
+    },
+    [activeCaixinha?.id, notify, refreshActiveData, refreshCaixinhas]
+  );
+
+  const handleRejectJoinRequest = useCallback(
+    async (requestId: string, reason: string) => {
+      try {
+        await rejectJoinRequest(requestId, reason);
+        notify('Pré-cadastro recusado.');
+        await Promise.all([refreshCaixinhas(activeCaixinha?.id), refreshActiveData()]);
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      }
+    },
+    [activeCaixinha?.id, notify, refreshActiveData, refreshCaixinhas]
+  );
+
+  const handleReassignJoinRequest = useCallback(
+    async (requestId: string, target: { id: string; name: string; year: number }) => {
+      try {
+        await reassignJoinRequestCaixinha(requestId, target);
+        notify(`Pré-cadastro movido para "${target.name} (${target.year})".`);
+        await Promise.all([refreshCaixinhas(activeCaixinha?.id), refreshActiveData()]);
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      }
+    },
+    [activeCaixinha?.id, notify, refreshActiveData, refreshCaixinhas]
+  );
+
+  const handleDeleteJoinRequest = useCallback(
+    async (requestId: string) => {
+      try {
+        await deleteJoinRequest(requestId);
+        notify('Pré-cadastro excluído.');
+        await Promise.all([refreshCaixinhas(activeCaixinha?.id), refreshActiveData()]);
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      }
+    },
+    [activeCaixinha?.id, notify, refreshActiveData, refreshCaixinhas]
+  );
+
   const pendingReceiptsCount = useMemo(
     () => receipts.filter((r) => r.status === 'pending').length,
     [receipts]
+  );
+
+  const pendingActiveJoinCount = useMemo(
+    () => activeJoinRequests.filter((r) => r.status === 'pending').length,
+    [activeJoinRequests]
+  );
+
+  const pendingAllJoinCount = useMemo(
+    () => allJoinRequests.filter((r) => r.status === 'pending').length,
+    [allJoinRequests]
   );
 
   const navItems: Array<{
@@ -271,7 +424,12 @@ function MainApp() {
       { id: 'dashboard', label: 'Painel', icon: <LayoutDashboard className="w-4 h-4" /> },
     ];
     if (isAdminOfActive) {
-      list.push({ id: 'members', label: 'Participantes', icon: <Users className="w-4 h-4" /> });
+      list.push({
+        id: 'members',
+        label: 'Participantes',
+        icon: <Users className="w-4 h-4" />,
+        badge: pendingActiveJoinCount > 0 ? pendingActiveJoinCount : undefined,
+      });
     }
     list.push({ id: 'ledger', label: isAdminOfActive ? 'Lançamentos' : 'Meus pagamentos', icon: <ListChecks className="w-4 h-4" /> });
     list.push({
@@ -287,12 +445,20 @@ function MainApp() {
       list.push({ id: 'settings', label: 'Configurações', icon: <Settings className="w-4 h-4" /> });
     }
     if (isMaster) {
-      list.push({ id: 'master_admins', label: 'Admins e acessos', icon: <ShieldCheck className="w-4 h-4" /> });
+      list.push({
+        id: 'master_admins',
+        label: 'Admins e acessos',
+        icon: <ShieldCheck className="w-4 h-4" />,
+        badge: pendingAllJoinCount > 0 ? pendingAllJoinCount : undefined,
+      });
+    }
+    if (!isMaster) {
+      list.push({ id: 'pre_register', label: 'Pré-cadastro', icon: <UserPlus className="w-4 h-4" /> });
     }
     list.push({ id: 'my_profile', label: 'Meu PIX e perfil', icon: <KeyRound className="w-4 h-4" /> });
     list.push({ id: 'about', label: 'Sobre e orientações', icon: <Info className="w-4 h-4" /> });
     return list;
-  }, [isAdminOfActive, isMaster, pendingReceiptsCount]);
+  }, [isAdminOfActive, isMaster, pendingReceiptsCount, pendingActiveJoinCount, pendingAllJoinCount]);
 
   if (!authReady) {
     return (
@@ -588,39 +754,57 @@ function MainApp() {
               />
             ) : section === 'about' ? (
               <AboutView />
+            ) : !isMaster ? (
+              <PreRegisterView
+                profile={profile}
+                directory={caixinhaDirectory}
+                myRequests={myJoinRequests}
+                onSubmit={async (input) => {
+                  try {
+                    await createJoinRequest({
+                      uid: profile.uid,
+                      email: profile.email,
+                      ...input,
+                    });
+                    setProfile({
+                      ...profile,
+                      displayName: input.name,
+                      phone: input.phone,
+                      pix1Type: input.pix1Type,
+                      pix1Key: input.pix1Key,
+                      pix1Bank: input.pix1Bank,
+                      pix2Type: input.pix2Type,
+                      pix2Key: input.pix2Key,
+                      pix2Bank: input.pix2Bank,
+                    });
+                    notify('Pré-cadastro enviado! Aguarde a aprovação do administrador.');
+                    await refreshCaixinhas();
+                  } catch (err) {
+                    notify(parseFirestoreErrorMessage(err), 'error');
+                  }
+                }}
+                onUpdateOwn={handleEditJoinRequest}
+              />
             ) : (
               <div className="max-w-xl mx-auto mt-10 p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center">
                 <div className="w-12 h-12 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto mb-4">
                   <Wallet className="w-6 h-6" />
                 </div>
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                  {isMaster
-                    ? 'Crie sua primeira caixinha'
-                    : 'Você ainda não está vinculado a uma caixinha'}
+                  Crie sua primeira caixinha
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 leading-relaxed">
-                  {isMaster
-                    ? 'Configure o nome, o ano, as regras financeiras e comece a adicionar os administradores e participantes.'
-                    : `Peça ao administrador da sua caixinha para cadastrar o seu e-mail (${profile.email}) para liberar seu painel, cotas e comprovantes.`}
+                  Configure o nome, o ano, as regras financeiras e comece a adicionar os
+                  administradores e participantes.
                 </p>
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-                  {isMaster ? (
-                    <button
-                      onClick={() => setCreateModalOpen(true)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      Criar caixinha
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => setSection('my_profile')}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
-                    >
-                      <KeyRound className="w-4 h-4" />
-                      Cadastrar minhas chaves PIX
-                    </button>
-                  )}
+                  <button
+                    onClick={() => setCreateModalOpen(true)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Criar caixinha
+                  </button>
                   <button
                     onClick={() => setSection('about')}
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
@@ -631,7 +815,7 @@ function MainApp() {
                 </div>
               </div>
             )
-          ) : loadingWorkspace && members.length === 0 && section !== 'my_profile' && section !== 'about' ? (
+          ) : loadingWorkspace && members.length === 0 && section !== 'my_profile' && section !== 'about' && section !== 'pre_register' ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-20 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -664,13 +848,21 @@ function MainApp() {
               {section === 'members' && isAdminOfActive && (
                 <MembersView
                   caixinha={activeCaixinha}
+                  allCaixinhas={isMaster ? caixinhas : undefined}
+                  importableCaixinhas={importableCaixinhas}
                   isMaster={isMaster}
                   canManageMembers={canManageMembers}
                   members={members}
+                  joinRequests={activeJoinRequests}
                   ledger={ledger}
                   loans={loans}
                   raffles={raffles}
                   onNotify={(msg) => notify(msg)}
+                  onEditJoinRequest={handleEditJoinRequest}
+                  onApproveJoinRequest={handleApproveJoinRequest}
+                  onRejectJoinRequest={handleRejectJoinRequest}
+                  onReassignJoinRequest={isMaster ? handleReassignJoinRequest : undefined}
+                  onDeleteJoinRequest={isMaster ? handleDeleteJoinRequest : undefined}
                   onAddMember={async (input) => {
                     try {
                       await addMemberToCaixinha(activeCaixinha, input);
@@ -678,6 +870,24 @@ function MainApp() {
                       await refreshActiveData();
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onImportMembers={async (items, options, sourceLabel) => {
+                    const result = await importMembersFromCaixinha(activeCaixinha, items, options);
+                    if (result.imported > 0) {
+                      const label =
+                        result.imported === 1
+                          ? '1 participante importado'
+                          : `${result.imported} participantes importados`;
+                      const suffix =
+                        result.failed > 0 ? ` (${result.failed} não puderam ser importados).` : '.';
+                      notify(`${label} de ${sourceLabel}${suffix}`, result.failed > 0 ? 'error' : 'success');
+                      await refreshActiveData();
+                    } else if (result.failed > 0) {
+                      notify(
+                        parseFirestoreErrorMessage(result.lastError || 'Erro ao importar participantes.'),
+                        'error'
+                      );
                     }
                   }}
                   onUpdateMember={async (member, updates) => {
@@ -918,8 +1128,15 @@ function MainApp() {
               {section === 'master_admins' && isMaster && (
                 <MasterAdminsView
                   caixinha={activeCaixinha}
+                  allCaixinhas={caixinhas}
                   masterEmail={MASTER_EMAIL}
                   allUsers={allUsers}
+                  allJoinRequests={allJoinRequests}
+                  onEditJoinRequest={handleEditJoinRequest}
+                  onApproveJoinRequest={handleApproveJoinRequest}
+                  onRejectJoinRequest={handleRejectJoinRequest}
+                  onReassignJoinRequest={handleReassignJoinRequest}
+                  onDeleteJoinRequest={handleDeleteJoinRequest}
                   onSavePermissions={async (adminPermissions) => {
                     try {
                       await updateCaixinha(activeCaixinha.id, { adminPermissions });
@@ -966,6 +1183,39 @@ function MainApp() {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
                   }}
+                />
+              )}
+
+              {section === 'pre_register' && (
+                <PreRegisterView
+                  profile={profile}
+                  directory={caixinhaDirectory}
+                  myRequests={myJoinRequests}
+                  onSubmit={async (input) => {
+                    try {
+                      await createJoinRequest({
+                        uid: profile.uid,
+                        email: profile.email,
+                        ...input,
+                      });
+                      setProfile({
+                        ...profile,
+                        displayName: input.name,
+                        phone: input.phone,
+                        pix1Type: input.pix1Type,
+                        pix1Key: input.pix1Key,
+                        pix1Bank: input.pix1Bank,
+                        pix2Type: input.pix2Type,
+                        pix2Key: input.pix2Key,
+                        pix2Bank: input.pix2Bank,
+                      });
+                      notify('Pré-cadastro enviado! Aguarde a aprovação do administrador.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onUpdateOwn={handleEditJoinRequest}
                 />
               )}
 

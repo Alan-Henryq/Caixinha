@@ -118,6 +118,51 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidCaixinhaDirectory(data) {
+      return data.keys().hasAll(['name', 'year', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'year', 'status', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.year is number && data.year >= 2020 && data.year <= 2100 &&
+        data.status is string && data.status in ['active', 'closed', 'archived'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJoinRequest(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'caixinhaId', 'caixinhaName',
+          'caixinhaYear', 'requestedQuotas', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'caixinhaId', 'caixinhaName',
+          'caixinhaYear', 'requestedQuotas',
+          'pix1Type', 'pix1Key', 'pix1Bank',
+          'pix2Type', 'pix2Key', 'pix2Bank',
+          'notes', 'status', 'rejectionReason', 'reviewedByUid', 'reviewedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isOptionalString(data, 'phone', 30) &&
+        data.caixinhaId is string && data.caixinhaId.size() >= 1 && data.caixinhaId.size() <= 128 &&
+        data.caixinhaName is string && data.caixinhaName.size() >= 1 && data.caixinhaName.size() <= 120 &&
+        data.caixinhaYear is number && data.caixinhaYear >= 0 && data.caixinhaYear <= 2100 &&
+        data.requestedQuotas is number && data.requestedQuotas >= 1 && data.requestedQuotas <= 50 &&
+        (!('pix1Type' in data) || isValidPixType(data.pix1Type)) &&
+        isOptionalString(data, 'pix1Key', 140) &&
+        isOptionalString(data, 'pix1Bank', 80) &&
+        (!('pix2Type' in data) || isValidPixType(data.pix2Type)) &&
+        isOptionalString(data, 'pix2Key', 140) &&
+        isOptionalString(data, 'pix2Bank', 80) &&
+        isOptionalString(data, 'notes', 500) &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        isOptionalString(data, 'rejectionReason', 300) &&
+        isOptionalString(data, 'reviewedByUid', 128) &&
+        isOptionalString(data, 'reviewedAt', 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAdminPermissions(p) {
       return p is map &&
         p.keys().hasOnly([
@@ -451,6 +496,87 @@ service cloud.firestore {
         (isMaster() || isCaixinhaAdmin(existing().caixinhaId));
       allow delete: if isVerified() && isValidId(membershipId) &&
         (isMaster() || isCaixinhaAdmin(existing().caixinhaId));
+    }
+
+    match /caixinhaDirectory/{caixinhaId} {
+      allow get, list: if isVerified();
+      allow create: if isMaster() && isValidId(caixinhaId) &&
+        isValidCaixinhaDirectory(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(caixinhaId) &&
+        isValidCaixinhaDirectory(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isMaster() ||
+          (
+            isCaixinhaAdmin(caixinhaId) &&
+            (
+              getCaixinha(caixinhaId).adminPermissions.canEditRules == true ||
+              getCaixinha(caixinhaId).adminPermissions.canCloseCycle == true
+            )
+          )
+        );
+      allow delete: if isMaster() && isValidId(caixinhaId);
+    }
+
+    match /joinRequests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && (
+        isMaster() ||
+        existing().uid == request.auth.uid ||
+        existing().email == userEmail() ||
+        (existing().caixinhaId != 'unassigned' && isCaixinhaAdmin(existing().caixinhaId))
+      );
+      allow list: if isVerified() && (
+        isMaster() ||
+        existing().uid == request.auth.uid ||
+        existing().email == userEmail() ||
+        (existing().caixinhaId != 'unassigned' && isCaixinhaAdmin(existing().caixinhaId))
+      );
+      allow create: if isVerified() && isValidId(requestId) &&
+        isValidJoinRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == userEmail() &&
+        incoming().status == 'pending' &&
+        !('reviewedByUid' in incoming()) &&
+        !('reviewedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().caixinhaId == 'unassigned' ||
+          exists(/databases/$(database)/documents/caixinhas/$(incoming().caixinhaId))
+        );
+      allow update: if isVerified() && isValidId(requestId) &&
+        isValidJoinRequest(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isMaster() ||
+          (
+            existing().caixinhaId != 'unassigned' &&
+            isCaixinhaAdmin(existing().caixinhaId) &&
+            getCaixinha(existing().caixinhaId).adminPermissions.canManageMembers == true &&
+            incoming().caixinhaId == existing().caixinhaId &&
+            incoming().caixinhaName == existing().caixinhaName &&
+            incoming().caixinhaYear == existing().caixinhaYear
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().caixinhaId == existing().caixinhaId &&
+            incoming().caixinhaName == existing().caixinhaName &&
+            incoming().caixinhaYear == existing().caixinhaYear &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'phone', 'requestedQuotas',
+              'pix1Type', 'pix1Key', 'pix1Bank',
+              'pix2Type', 'pix2Key', 'pix2Bank',
+              'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isMaster() && isValidId(requestId);
     }
 
     match /caixinhas/{caixinhaId} {

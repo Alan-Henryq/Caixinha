@@ -207,6 +207,47 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "caixinhaId", "caixinhaName", "caixinhaYear", "memberId", "role", "status", "createdAt", "updatedAt"]
+    },
+    "CaixinhaDirectory": {
+      "title": "CaixinhaDirectory",
+      "description": "Catálogo leve sem dados sensíveis (nome, ano, status) para que usuários verificados escolham uma caixinha no pré-cadastro.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "year": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "closed", "archived"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "year", "status", "updatedAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Pré-cadastro / solicitação de entrada enviada pelo participante para uma caixinha ativa, aguardando aprovação do Administrador ou Master.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "caixinhaId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caixinhaName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "caixinhaYear": { "type": "number" },
+        "requestedQuotas": { "type": "number" },
+        "pix1Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
+        "pix1Key": { "type": "string", "maxLength": 140 },
+        "pix1Bank": { "type": "string", "maxLength": 80 },
+        "pix2Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
+        "pix2Key": { "type": "string", "maxLength": 140 },
+        "pix2Bank": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "caixinhaId", "caixinhaName", "caixinhaYear", "requestedQuotas", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -217,6 +258,14 @@
     "/memberships/{membershipId}": {
       "schema": { "$ref": "#/entities/Membership" },
       "description": "Índice de vínculos de caixinhas por e-mail verificado."
+    },
+    "/caixinhaDirectory/{caixinhaId}": {
+      "schema": { "$ref": "#/entities/CaixinhaDirectory" },
+      "description": "Lista pública para usuários verificados (apenas nome, ano e status) para seleção no pré-cadastro."
+    },
+    "/joinRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/JoinRequest" },
+      "description": "Pré-cadastros de participantes aguardando aprovação, edição ou correção de caixinha pelo Master."
     },
     "/caixinhas/{caixinhaId}": {
       "schema": { "$ref": "#/entities/Caixinha" },

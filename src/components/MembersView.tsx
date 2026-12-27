@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDownToLine,
   CalendarPlus,
   Check,
   Copy,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   Caixinha,
+  JoinRequest,
   LedgerEntry,
   Loan,
   Member,
@@ -25,25 +27,39 @@ import {
   PIX_TYPE_LABELS,
 } from '../lib/finance';
 import { ConfirmModal, Modal } from './Modal';
+import { JoinRequestsPanel } from './JoinRequestsPanel';
+import { ImportMembersModal } from './ImportMembersModal';
 
 export function MembersView({
   caixinha,
+  allCaixinhas,
+  importableCaixinhas = [],
   isMaster,
   canManageMembers,
   members,
+  joinRequests,
   ledger,
   loans,
   raffles,
   onAddMember,
+  onImportMembers,
   onUpdateMember,
   onGenerateSchedule,
   onDeleteMember,
+  onEditJoinRequest,
+  onApproveJoinRequest,
+  onRejectJoinRequest,
+  onReassignJoinRequest,
+  onDeleteJoinRequest,
   onNotify,
 }: {
   caixinha: Caixinha;
+  allCaixinhas?: Caixinha[];
+  importableCaixinhas?: Caixinha[];
   isMaster: boolean;
   canManageMembers: boolean;
   members: Member[];
+  joinRequests: JoinRequest[];
   ledger: LedgerEntry[];
   loans: Loan[];
   raffles: Raffle[];
@@ -62,6 +78,11 @@ export function MembersView({
     notes?: string;
     generateSchedule: boolean;
   }) => Promise<void>;
+  onImportMembers?: (
+    items: Array<{ source: Member; quotas: number }>,
+    options: { generateSchedule: boolean },
+    sourceLabel: string
+  ) => Promise<void>;
   onUpdateMember: (
     member: Member,
     updates: Partial<{
@@ -82,11 +103,51 @@ export function MembersView({
   ) => Promise<void>;
   onGenerateSchedule: (member: Member) => Promise<void>;
   onDeleteMember: (member: Member) => Promise<void>;
+  onEditJoinRequest: (
+    requestId: string,
+    updates: {
+      name: string;
+      phone: string;
+      requestedQuotas: number;
+      pix1Type: PixKeyType;
+      pix1Key: string;
+      pix1Bank: string;
+      pix2Type: PixKeyType;
+      pix2Key: string;
+      pix2Bank: string;
+      notes: string;
+    }
+  ) => Promise<void>;
+  onApproveJoinRequest: (
+    targetCaixinha: Caixinha,
+    request: JoinRequest,
+    overrides: {
+      name: string;
+      phone: string;
+      role: MemberRole;
+      quotas: number;
+      pix1Type: PixKeyType;
+      pix1Key: string;
+      pix1Bank: string;
+      pix2Type: PixKeyType;
+      pix2Key: string;
+      pix2Bank: string;
+      notes: string;
+      generateSchedule: boolean;
+    }
+  ) => Promise<void>;
+  onRejectJoinRequest: (requestId: string, reason: string) => Promise<void>;
+  onReassignJoinRequest?: (
+    requestId: string,
+    target: { id: string; name: string; year: number }
+  ) => Promise<void>;
+  onDeleteJoinRequest?: (requestId: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | MemberStatus>('all');
   const [modalOpen, setModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
   const [deleting, setDeleting] = useState<Member | null>(null);
   const [copiedId, setCopiedId] = useState('');
@@ -233,19 +294,47 @@ export function MembersView({
             Participantes e Administradores
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Cadastre cotas, e-mail de acesso Google e as chaves PIX 1 (principal) e 2 (secundária) de cada pessoa.
+            Aprove pré-cadastros ou cadastre cotas, e-mail de acesso e as chaves PIX 1 (principal) e 2 (secundária) de cada pessoa.
           </p>
         </div>
         {canManageMembers && (
-          <button
-            onClick={openNew}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Adicionar pessoa
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onImportMembers && importableCaixinhas.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowDownToLine className="w-4 h-4" />
+                Importar de outra caixinha
+              </button>
+            )}
+            <button
+              onClick={openNew}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Adicionar pessoa
+            </button>
+          </div>
         )}
       </div>
+
+      {/* Pré-cadastros desta caixinha */}
+      <JoinRequestsPanel
+        title="Pré-cadastros desta caixinha"
+        subtitle="Revise, edite ou aprove quem solicitou entrada sem precisar redigitar os dados."
+        requests={joinRequests}
+        activeCaixinha={caixinha}
+        allCaixinhas={allCaixinhas}
+        isMaster={isMaster}
+        canManageMembers={canManageMembers}
+        onEditRequest={onEditJoinRequest}
+        onApproveRequest={onApproveJoinRequest}
+        onRejectRequest={onRejectJoinRequest}
+        onReassignCaixinha={onReassignJoinRequest}
+        onDeleteRequest={onDeleteJoinRequest}
+      />
 
       {/* Filtros */}
       <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
@@ -449,7 +538,7 @@ export function MembersView({
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editing ? `Editar: ${editing.name}` : 'Adicionar participante ou administrador'}
-        subtitle="O e-mail Google vincula automaticamente a conta da pessoa ao entrar no app."
+        subtitle="O e-mail vincula automaticamente a conta da pessoa ao entrar no app (Google ou e-mail e senha)."
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
@@ -468,13 +557,13 @@ export function MembersView({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                E-mail Google (login)
+                E-mail de acesso (login)
               </label>
               <input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="nome@gmail.com"
+                placeholder="nome@exemplo.com"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -647,6 +736,17 @@ export function MembersView({
           }
         }}
       />
+
+      {onImportMembers && (
+        <ImportMembersModal
+          open={importOpen}
+          targetCaixinha={caixinha}
+          sourceCaixinhas={importableCaixinhas}
+          existingMembers={members}
+          onClose={() => setImportOpen(false)}
+          onImport={onImportMembers}
+        />
+      )}
     </div>
   );
 }

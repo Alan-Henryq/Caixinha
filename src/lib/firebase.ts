@@ -72,7 +72,15 @@ export function parseFirestoreErrorMessage(err: unknown): string {
   try {
     const parsed = JSON.parse(raw) as FirestoreErrorInfo;
     if (parsed.error?.toLowerCase().includes('permission')) {
-      return 'Sem permissão para concluir esta ação. Verifique seu perfil de acesso.';
+      const parts = (parsed.path || '').split('/').filter(Boolean);
+      const resourceName =
+        parts.length === 0
+          ? ''
+          : parts.length % 2 === 0
+            ? parts[parts.length - 2]
+            : parts[parts.length - 1];
+      const resource = resourceName ? ` (${resourceName})` : '';
+      return `Sem permissão para concluir esta ação${resource}. Verifique seu perfil de acesso.`;
     }
     if (parsed.error) return parsed.error;
   } catch {

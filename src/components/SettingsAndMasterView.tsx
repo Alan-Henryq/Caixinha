@@ -4,12 +4,15 @@ import {
   AdminPermissions,
   Caixinha,
   CaixinhaRules,
+  JoinRequest,
+  MemberRole,
   OfficialPix,
   PixKeyType,
   UserProfile,
 } from '../types';
 import { buildIsoDate, MONTH_SHORT } from '../lib/finance';
 import { ConfirmModal } from './Modal';
+import { JoinRequestsPanel } from './JoinRequestsPanel';
 
 export function SettingsView({
   caixinha,
@@ -507,16 +510,64 @@ const PERMISSION_LABELS: Array<{ key: keyof AdminPermissions; title: string; des
 
 export function MasterAdminsView({
   caixinha,
+  allCaixinhas,
   masterEmail,
   allUsers,
+  allJoinRequests,
   onSavePermissions,
   onUpdateAdminEmails,
+  onEditJoinRequest,
+  onApproveJoinRequest,
+  onRejectJoinRequest,
+  onReassignJoinRequest,
+  onDeleteJoinRequest,
 }: {
   caixinha: Caixinha;
+  allCaixinhas: Caixinha[];
   masterEmail: string;
   allUsers: UserProfile[];
+  allJoinRequests: JoinRequest[];
   onSavePermissions: (perms: AdminPermissions) => Promise<void>;
   onUpdateAdminEmails: (emails: string[]) => Promise<void>;
+  onEditJoinRequest: (
+    requestId: string,
+    updates: {
+      name: string;
+      phone: string;
+      requestedQuotas: number;
+      pix1Type: PixKeyType;
+      pix1Key: string;
+      pix1Bank: string;
+      pix2Type: PixKeyType;
+      pix2Key: string;
+      pix2Bank: string;
+      notes: string;
+    }
+  ) => Promise<void>;
+  onApproveJoinRequest: (
+    targetCaixinha: Caixinha,
+    request: JoinRequest,
+    overrides: {
+      name: string;
+      phone: string;
+      role: MemberRole;
+      quotas: number;
+      pix1Type: PixKeyType;
+      pix1Key: string;
+      pix1Bank: string;
+      pix2Type: PixKeyType;
+      pix2Key: string;
+      pix2Bank: string;
+      notes: string;
+      generateSchedule: boolean;
+    }
+  ) => Promise<void>;
+  onRejectJoinRequest: (requestId: string, reason: string) => Promise<void>;
+  onReassignJoinRequest: (
+    requestId: string,
+    target: { id: string; name: string; year: number }
+  ) => Promise<void>;
+  onDeleteJoinRequest: (requestId: string) => Promise<void>;
 }) {
   const [perms, setPerms] = useState<AdminPermissions>(caixinha.adminPermissions);
   const [newEmail, setNewEmail] = useState('');
@@ -566,7 +617,7 @@ export function MasterAdminsView({
             required
             value={newEmail}
             onChange={(e) => setNewEmail(e.target.value)}
-            placeholder="E-mail Google do administrador (ex.: pessoa@gmail.com)"
+            placeholder="E-mail do administrador (ex.: pessoa@exemplo.com)"
             className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
           <button
@@ -601,7 +652,7 @@ export function MasterAdminsView({
         {allUsers.length > 0 && (
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-              Usuários que já acessaram o app:
+              Usuários que já acessaram o app (clique para liberar como administrador):
             </p>
             <div className="flex flex-wrap gap-2">
               {allUsers
@@ -620,6 +671,23 @@ export function MasterAdminsView({
           </div>
         )}
       </section>
+
+      {/* Todos os pré-cadastros (correção de caixinha exclusiva do Master) */}
+      <JoinRequestsPanel
+        title="Todos os pré-cadastros (visão Master)"
+        subtitle="Somente o Master pode trocar a caixinha caso o participante tenha selecionado a caixinha errada."
+        requests={allJoinRequests}
+        activeCaixinha={caixinha}
+        allCaixinhas={allCaixinhas}
+        isMaster={true}
+        canManageMembers={true}
+        showCaixinhaBadge={true}
+        onEditRequest={onEditJoinRequest}
+        onApproveRequest={onApproveJoinRequest}
+        onRejectRequest={onRejectJoinRequest}
+        onReassignCaixinha={onReassignJoinRequest}
+        onDeleteRequest={onDeleteJoinRequest}
+      />
 
       {/* Permissões dos administradores */}
       <section className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">

@@ -58,6 +58,41 @@ export interface Membership {
   updatedAt: Timestamp;
 }
 
+export type JoinRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface CaixinhaDirectoryItem {
+  id: string;
+  name: string;
+  year: number;
+  status: CaixinhaStatus;
+  updatedAt?: Timestamp;
+}
+
+export interface JoinRequest {
+  id: string;
+  uid: string;
+  name: string;
+  email: string;
+  phone?: string;
+  caixinhaId: string;
+  caixinhaName: string;
+  caixinhaYear: number;
+  requestedQuotas: number;
+  pix1Type?: PixKeyType;
+  pix1Key?: string;
+  pix1Bank?: string;
+  pix2Type?: PixKeyType;
+  pix2Key?: string;
+  pix2Bank?: string;
+  notes?: string;
+  status: JoinRequestStatus;
+  rejectionReason?: string;
+  reviewedByUid?: string;
+  reviewedAt?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
 export interface AdminPermissions {
   canEditRules: boolean;
   canEditPix: boolean;
@@ -310,4 +345,5 @@ export type AppSection =
   | 'settings'
   | 'master_admins'
   | 'my_profile'
+  | 'pre_register'
   | 'about';
