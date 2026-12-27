@@ -1,0 +1,677 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isMaster() {
+      return isVerified() && userEmail() == 'alan.henryq@gmail.com';
+    }
+
+    function memberKeyFromEmail(email) {
+      return 'm_' + email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function myMemberKey() {
+      return memberKeyFromEmail(userEmail());
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidPixType(val) {
+      return val is string && val in ['', 'cpf', 'email', 'phone', 'random'];
+    }
+
+    function getCaixinha(caixinhaId) {
+      return get(/databases/$(database)/documents/caixinhas/$(caixinhaId)).data;
+    }
+
+    function isCaixinhaAdmin(caixinhaId) {
+      let c = getCaixinha(caixinhaId);
+      return isMaster() || (
+        isVerified() &&
+        (userEmail() in c.adminEmails || request.auth.uid in c.adminUids)
+      );
+    }
+
+    function isCaixinhaMember(caixinhaId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/caixinhas/$(caixinhaId)/members/$(myMemberKey()));
+    }
+
+    function canReadCaixinhaDoc(data) {
+      return isMaster() || (
+        isVerified() && (
+          userEmail() in data.adminEmails ||
+          request.auth.uid in data.adminUids
+        )
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'globalRole', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phone', 'globalRole',
+          'pix1Type', 'pix1Key', 'pix1Bank',
+          'pix2Type', 'pix2Key', 'pix2Bank',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        isOptionalString(data, 'phone', 30) &&
+        data.globalRole is string && data.globalRole in ['master', 'user'] &&
+        (!('pix1Type' in data) || isValidPixType(data.pix1Type)) &&
+        isOptionalString(data, 'pix1Key', 140) &&
+        isOptionalString(data, 'pix1Bank', 80) &&
+        (!('pix2Type' in data) || isValidPixType(data.pix2Type)) &&
+        isOptionalString(data, 'pix2Key', 140) &&
+        isOptionalString(data, 'pix2Bank', 80) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMembership(data) {
+      return data.keys().hasAll([
+          'email', 'caixinhaId', 'caixinhaName', 'caixinhaYear',
+          'memberId', 'role', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'email', 'caixinhaId', 'caixinhaName', 'caixinhaYear',
+          'memberId', 'role', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.caixinhaId is string && data.caixinhaId.size() >= 1 && data.caixinhaId.size() <= 128 &&
+        data.caixinhaName is string && data.caixinhaName.size() >= 1 && data.caixinhaName.size() <= 120 &&
+        data.caixinhaYear is number && data.caixinhaYear >= 2020 && data.caixinhaYear <= 2100 &&
+        data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
+        data.role is string && data.role in ['admin', 'member'] &&
+        data.status is string && data.status in ['active', 'withdrawn', 'removed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminPermissions(p) {
+      return p is map &&
+        p.keys().hasOnly([
+          'canEditRules', 'canEditPix', 'canManageMembers',
+          'canManageLoans', 'canManageRaffles', 'canApproveReceipts', 'canCloseCycle'
+        ]) &&
+        p.canEditRules is bool &&
+        p.canEditPix is bool &&
+        p.canManageMembers is bool &&
+        p.canManageLoans is bool &&
+        p.canManageRaffles is bool &&
+        p.canApproveReceipts is bool &&
+        p.canCloseCycle is bool;
+    }
+
+    function isValidOfficialPix(pix) {
+      return pix is map &&
+        pix.keys().hasOnly(['keyType', 'key', 'holderName', 'bankName', 'agency', 'account', 'accountType']) &&
+        isValidPixType(pix.keyType) &&
+        pix.key is string && pix.key.size() <= 140 &&
+        pix.holderName is string && pix.holderName.size() <= 120 &&
+        pix.bankName is string && pix.bankName.size() <= 80 &&
+        pix.agency is string && pix.agency.size() <= 30 &&
+        pix.account is string && pix.account.size() <= 40 &&
+        pix.accountType is string && pix.accountType.size() <= 30;
+    }
+
+    function isValidRulesMap(r) {
+      return r is map &&
+        r.installmentCount is number && r.installmentCount >= 1 && r.installmentCount <= 60 &&
+        r.installmentAmount is number && r.installmentAmount > 0 && r.installmentAmount <= 1000000 &&
+        r.dueDay is number && r.dueDay >= 1 && r.dueDay <= 28 &&
+        r.startMonth is number && r.startMonth >= 1 && r.startMonth <= 12 &&
+        r.lateInterestRate is number && r.lateInterestRate >= 0 && r.lateInterestRate <= 100 &&
+        r.loanInterestRate is number && r.loanInterestRate >= 0 && r.loanInterestRate <= 100 &&
+        r.loanLimitPerQuota is number && r.loanLimitPerQuota >= 0 && r.loanLimitPerQuota <= 10000000 &&
+        r.loanCutoffDay is number && r.loanCutoffDay >= 1 && r.loanCutoffDay <= 30 &&
+        r.loanCutoffExceptionMonth is number && r.loanCutoffExceptionMonth >= 0 && r.loanCutoffExceptionMonth <= 12 &&
+        r.allowThirdPartyLoans is bool &&
+        r.scheduleCancelPenaltyRate is number && r.scheduleCancelPenaltyRate >= 0 && r.scheduleCancelPenaltyRate <= 100 &&
+        r.minInterestPerQuota is number && r.minInterestPerQuota >= 0 && r.minInterestPerQuota <= 1000000 &&
+        r.minInterestInstallmentCount is number && r.minInterestInstallmentCount >= 1 && r.minInterestInstallmentCount <= 12 &&
+        r.minInterestDueDates is list && r.minInterestDueDates.size() <= 12 &&
+        (r.minInterestDueDates.size() == 0 || r.minInterestDueDates[0] is string) &&
+        r.dropoutDelayMonths is number && r.dropoutDelayMonths >= 1 && r.dropoutDelayMonths <= 12 &&
+        r.dropoutRefundRate is number && r.dropoutRefundRate >= 0 && r.dropoutRefundRate <= 100 &&
+        r.adminFeePerQuota is number && r.adminFeePerQuota >= 0 && r.adminFeePerQuota <= 100000 &&
+        r.settlementDate is string && r.settlementDate.size() >= 8 && r.settlementDate.size() <= 20 &&
+        r.openingDate is string && r.openingDate.size() >= 8 && r.openingDate.size() <= 20 &&
+        r.raffleMonths is list && r.raffleMonths.size() <= 12 &&
+        (r.raffleMonths.size() == 0 || r.raffleMonths[0] is number) &&
+        r.raffleAmount is number && r.raffleAmount >= 0 && r.raffleAmount <= 100000;
+    }
+
+    function isValidCaixinha(data) {
+      return data.keys().hasAll([
+          'name', 'year', 'status', 'createdBy',
+          'adminUids', 'adminEmails', 'adminPermissions',
+          'rules', 'officialPix', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'year', 'status', 'createdBy',
+          'adminUids', 'adminEmails', 'adminPermissions',
+          'rules', 'officialPix', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.year is number && data.year >= 2020 && data.year <= 2100 &&
+        data.status is string && data.status in ['active', 'closed', 'archived'] &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.adminUids is list && data.adminUids.size() <= 10 &&
+        (data.adminUids.size() == 0 || data.adminUids[0] is string) &&
+        data.adminEmails is list && data.adminEmails.size() <= 10 &&
+        (data.adminEmails.size() == 0 || data.adminEmails[0] is string) &&
+        isValidAdminPermissions(data.adminPermissions) &&
+        isValidRulesMap(data.rules) &&
+        isValidOfficialPix(data.officialPix) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+          'name', 'email', 'role', 'quotas', 'status',
+          'joinedAt', 'hasWonRaffle', 'wonRaffleCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'email', 'linkedUid', 'phone', 'role', 'quotas', 'status',
+          'joinedAt', 'withdrawnAt', 'hasWonRaffle', 'wonRaffleCount',
+          'pix1Type', 'pix1Key', 'pix1Bank',
+          'pix2Type', 'pix2Key', 'pix2Bank',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() <= 120 &&
+        isOptionalString(data, 'linkedUid', 128) &&
+        isOptionalString(data, 'phone', 30) &&
+        data.role is string && data.role in ['admin', 'member'] &&
+        data.quotas is number && data.quotas >= 0 && data.quotas <= 50 &&
+        data.status is string && data.status in ['active', 'withdrawn', 'removed'] &&
+        data.joinedAt is string && data.joinedAt.size() >= 8 && data.joinedAt.size() <= 20 &&
+        isOptionalString(data, 'withdrawnAt', 20) &&
+        data.hasWonRaffle is bool &&
+        data.wonRaffleCount is number && data.wonRaffleCount >= 0 && data.wonRaffleCount <= 100 &&
+        (!('pix1Type' in data) || isValidPixType(data.pix1Type)) &&
+        isOptionalString(data, 'pix1Key', 140) &&
+        isOptionalString(data, 'pix1Bank', 80) &&
+        (!('pix2Type' in data) || isValidPixType(data.pix2Type)) &&
+        isOptionalString(data, 'pix2Key', 140) &&
+        isOptionalString(data, 'pix2Bank', 80) &&
+        isOptionalString(data, 'notes', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'memberEmail', 'type',
+          'referenceMonth', 'referenceYear', 'label', 'dueDate',
+          'expectedAmount', 'paidAmount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberName', 'memberEmail', 'type',
+          'referenceMonth', 'referenceYear', 'quotaIndex', 'label', 'dueDate',
+          'expectedAmount', 'paidAmount', 'paidDate', 'status',
+          'receiptId', 'rejectionReason', 'loanId', 'raffleId', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.memberEmail is string && data.memberEmail.size() <= 120 &&
+        data.type is string && data.type in ['installment', 'min_interest', 'raffle', 'loan_interest', 'loan_principal', 'schedule_penalty', 'adjustment'] &&
+        data.referenceMonth is number && data.referenceMonth >= 1 && data.referenceMonth <= 12 &&
+        data.referenceYear is number && data.referenceYear >= 2020 && data.referenceYear <= 2100 &&
+        (!('quotaIndex' in data) || (data.quotaIndex is number && data.quotaIndex >= 0 && data.quotaIndex <= 50)) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 140 &&
+        data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20 &&
+        data.expectedAmount is number && data.expectedAmount >= 0 && data.expectedAmount <= 10000000 &&
+        data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 10000000 &&
+        isOptionalString(data, 'paidDate', 20) &&
+        data.status is string && data.status in ['pending', 'in_review', 'paid', 'overdue', 'rejected'] &&
+        isOptionalString(data, 'receiptId', 128) &&
+        isOptionalString(data, 'rejectionReason', 300) &&
+        isOptionalString(data, 'loanId', 128) &&
+        isOptionalString(data, 'raffleId', 128) &&
+        isOptionalString(data, 'notes', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReceipt(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'memberEmail', 'uploadedByUid',
+          'ledgerEntryId', 'ledgerLabel', 'amount', 'paymentDate',
+          'paymentMethod', 'imageDataUrl', 'fileName', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberName', 'memberEmail', 'uploadedByUid',
+          'ledgerEntryId', 'ledgerLabel', 'amount', 'paymentDate',
+          'paymentMethod', 'imageDataUrl', 'fileName', 'status',
+          'reviewedByUid', 'reviewedAt', 'rejectionReason', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.memberEmail is string && data.memberEmail.size() <= 120 &&
+        data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 &&
+        data.ledgerEntryId is string && data.ledgerEntryId.size() >= 1 && data.ledgerEntryId.size() <= 128 &&
+        data.ledgerLabel is string && data.ledgerLabel.size() >= 1 && data.ledgerLabel.size() <= 140 &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        data.paymentDate is string && data.paymentDate.size() >= 8 && data.paymentDate.size() <= 20 &&
+        data.paymentMethod is string && data.paymentMethod in ['pix', 'deposit'] &&
+        data.imageDataUrl is string && data.imageDataUrl.size() >= 1 && data.imageDataUrl.size() <= 450000 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120 &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        isOptionalString(data, 'reviewedByUid', 128) &&
+        isOptionalString(data, 'reviewedAt', 40) &&
+        isOptionalString(data, 'rejectionReason', 300) &&
+        isOptionalString(data, 'notes', 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLoan(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'memberEmail', 'borrowerType',
+          'principalAmount', 'remainingPrincipal', 'interestRate',
+          'loanDate', 'firstInterestDueDate', 'cutoffApplied',
+          'totalInterestPaid', 'status', 'source', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberName', 'memberEmail', 'borrowerType',
+          'thirdPartyName', 'thirdPartyPhone',
+          'principalAmount', 'remainingPrincipal', 'interestRate',
+          'loanDate', 'firstInterestDueDate', 'cutoffApplied',
+          'totalInterestPaid', 'status', 'source', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.memberEmail is string && data.memberEmail.size() <= 120 &&
+        data.borrowerType is string && data.borrowerType in ['member', 'third_party'] &&
+        isOptionalString(data, 'thirdPartyName', 120) &&
+        isOptionalString(data, 'thirdPartyPhone', 30) &&
+        data.principalAmount is number && data.principalAmount > 0 && data.principalAmount <= 10000000 &&
+        data.remainingPrincipal is number && data.remainingPrincipal >= 0 && data.remainingPrincipal <= 10000000 &&
+        data.interestRate is number && data.interestRate >= 0 && data.interestRate <= 100 &&
+        data.loanDate is string && data.loanDate.size() >= 8 && data.loanDate.size() <= 20 &&
+        data.firstInterestDueDate is string && data.firstInterestDueDate.size() >= 8 && data.firstInterestDueDate.size() <= 20 &&
+        data.cutoffApplied is string && data.cutoffApplied in ['normal', 'shifted_next_month', 'exception_month'] &&
+        data.totalInterestPaid is number && data.totalInterestPaid >= 0 && data.totalInterestPaid <= 10000000 &&
+        data.status is string && data.status in ['active', 'settled'] &&
+        data.source is string && data.source in ['direct', 'from_schedule', 'from_penalty'] &&
+        isOptionalString(data, 'notes', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberName', 'memberEmail', 'amount',
+          'targetMonth', 'targetYear', 'estimatedInterest',
+          'penaltyAmount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberName', 'memberEmail', 'amount',
+          'targetMonth', 'targetYear', 'estimatedInterest',
+          'penaltyAmount', 'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.memberEmail is string && data.memberEmail.size() <= 120 &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        data.targetMonth is number && data.targetMonth >= 1 && data.targetMonth <= 12 &&
+        data.targetYear is number && data.targetYear >= 2020 && data.targetYear <= 2100 &&
+        data.estimatedInterest is number && data.estimatedInterest >= 0 && data.estimatedInterest <= 10000000 &&
+        data.penaltyAmount is number && data.penaltyAmount >= 0 && data.penaltyAmount <= 10000000 &&
+        data.status is string && data.status in ['scheduled', 'converted_to_loan', 'cancelled_paid_penalty', 'cancelled_converted_penalty'] &&
+        isOptionalString(data, 'notes', 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRaffle(data) {
+      return data.keys().hasAll([
+          'title', 'kind', 'month', 'year', 'ticketAmount',
+          'totalCollected', 'prizeMode', 'prizeConfigValue',
+          'totalPrizePool', 'netToGeneralPool', 'winners', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'kind', 'month', 'year', 'ticketAmount',
+          'totalCollected', 'prizeMode', 'prizeConfigValue',
+          'totalPrizePool', 'netToGeneralPool', 'objectDescription',
+          'winners', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.kind is string && data.kind in ['scheduled', 'extra'] &&
+        data.month is number && data.month >= 1 && data.month <= 12 &&
+        data.year is number && data.year >= 2020 && data.year <= 2100 &&
+        data.ticketAmount is number && data.ticketAmount >= 0 && data.ticketAmount <= 100000 &&
+        data.totalCollected is number && data.totalCollected >= 0 && data.totalCollected <= 10000000 &&
+        data.prizeMode is string && data.prizeMode in ['fixed', 'percent', 'object'] &&
+        data.prizeConfigValue is number && data.prizeConfigValue >= 0 && data.prizeConfigValue <= 10000000 &&
+        data.totalPrizePool is number && data.totalPrizePool >= 0 && data.totalPrizePool <= 10000000 &&
+        data.netToGeneralPool is number && data.netToGeneralPool >= 0 && data.netToGeneralPool <= 10000000 &&
+        isOptionalString(data, 'objectDescription', 200) &&
+        data.winners is list && data.winners.size() <= 20 &&
+        (data.winners.size() == 0 || data.winners[0] is map) &&
+        data.status is string && data.status in ['open', 'drawn', 'closed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isMaster());
+      allow list: if isMaster();
+      allow create: if isVerified() && isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == userEmail() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isMaster() && incoming().globalRole == 'master') ||
+          (!isMaster() && incoming().globalRole == 'user')
+        );
+      allow update: if isVerified() && isValidId(uid) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            request.auth.uid == uid &&
+            incoming().globalRole == existing().globalRole &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone',
+              'pix1Type', 'pix1Key', 'pix1Bank',
+              'pix2Type', 'pix2Key', 'pix2Bank',
+              'updatedAt'
+            ])
+          ) ||
+          isMaster()
+        );
+      allow delete: if isMaster() && isValidId(uid);
+    }
+
+    match /memberships/{membershipId} {
+      allow get: if isVerified() && isValidId(membershipId) && (
+        isMaster() ||
+        existing().email == userEmail() ||
+        isCaixinhaAdmin(existing().caixinhaId)
+      );
+      allow list: if isVerified() && (
+        isMaster() ||
+        existing().email == userEmail()
+      );
+      allow create: if isVerified() && isValidId(membershipId) &&
+        isValidMembership(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isMaster() || isCaixinhaAdmin(incoming().caixinhaId));
+      allow update: if isVerified() && isValidId(membershipId) &&
+        isValidMembership(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().caixinhaId == existing().caixinhaId &&
+        incoming().updatedAt == request.time &&
+        (isMaster() || isCaixinhaAdmin(existing().caixinhaId));
+      allow delete: if isVerified() && isValidId(membershipId) &&
+        (isMaster() || isCaixinhaAdmin(existing().caixinhaId));
+    }
+
+    match /caixinhas/{caixinhaId} {
+      allow get: if isVerified() && isValidId(caixinhaId) && (
+        canReadCaixinhaDoc(existing()) ||
+        isCaixinhaMember(caixinhaId)
+      );
+      allow list: if isMaster() || (
+        isVerified() && (
+          userEmail() in existing().adminEmails ||
+          request.auth.uid in existing().adminUids
+        )
+      );
+      allow create: if isMaster() && isValidId(caixinhaId) &&
+        isValidCaixinha(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(caixinhaId) &&
+        isValidCaixinha(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isMaster() ||
+          (
+            (userEmail() in existing().adminEmails || request.auth.uid in existing().adminUids) &&
+            (
+              (existing().adminPermissions.canEditPix == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['officialPix', 'updatedAt'])) ||
+              (existing().adminPermissions.canEditRules == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['name', 'year', 'rules', 'updatedAt'])) ||
+              (existing().adminPermissions.canEditRules == true &&
+                existing().adminPermissions.canEditPix == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['name', 'year', 'rules', 'officialPix', 'updatedAt'])) ||
+              (existing().adminPermissions.canCloseCycle == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isMaster() && isValidId(caixinhaId);
+
+      match /members/{memberId} {
+        allow get: if isVerified() && isValidId(caixinhaId) && isValidId(memberId) && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().email != '' && existing().email == userEmail()) ||
+          existing().linkedUid == request.auth.uid
+        );
+        allow list: if isVerified() && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().email != '' && existing().email == userEmail())
+        );
+        allow create: if isVerified() && isValidId(caixinhaId) && isValidId(memberId) &&
+          isValidMember(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/caixinhas/$(caixinhaId)) &&
+          (
+            isMaster() ||
+            (isCaixinhaAdmin(caixinhaId) && incoming().role == 'member' && getCaixinha(caixinhaId).adminPermissions.canManageMembers == true)
+          );
+        allow update: if isVerified() && isValidId(caixinhaId) && isValidId(memberId) &&
+          isValidMember(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isMaster() ||
+            (
+              isCaixinhaAdmin(caixinhaId) &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'email', 'linkedUid', 'phone', 'quotas', 'status',
+                'joinedAt', 'withdrawnAt', 'hasWonRaffle', 'wonRaffleCount',
+                'pix1Type', 'pix1Key', 'pix1Bank',
+                'pix2Type', 'pix2Key', 'pix2Bank',
+                'notes', 'updatedAt'
+              ])
+            ) ||
+            (
+              existing().email != '' && existing().email == userEmail() &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'phone', 'linkedUid',
+                'pix1Type', 'pix1Key', 'pix1Bank',
+                'pix2Type', 'pix2Key', 'pix2Bank',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isMaster() && isValidId(caixinhaId) && isValidId(memberId);
+      }
+
+      match /ledger/{entryId} {
+        allow get: if isVerified() && isValidId(caixinhaId) && isValidId(entryId) && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow list: if isVerified() && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow create: if isVerified() && isValidId(caixinhaId) && isValidId(entryId) &&
+          isValidLedgerEntry(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow update: if isVerified() && isValidId(caixinhaId) && isValidId(entryId) &&
+          isValidLedgerEntry(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isCaixinhaAdmin(caixinhaId) ||
+            (
+              existing().memberEmail != '' && existing().memberEmail == userEmail() &&
+              existing().status in ['pending', 'overdue', 'rejected'] &&
+              incoming().status == 'in_review' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receiptId', 'updatedAt'])
+            )
+          );
+        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(entryId);
+      }
+
+      match /receipts/{receiptId} {
+        allow get: if isVerified() && isValidId(caixinhaId) && isValidId(receiptId) && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow list: if isVerified() && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow create: if isVerified() && isValidId(caixinhaId) && isValidId(receiptId) &&
+          isValidReceipt(incoming()) &&
+          incoming().uploadedByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isCaixinhaAdmin(caixinhaId) ||
+            (
+              incoming().status == 'pending' &&
+              incoming().memberEmail == userEmail() &&
+              !('reviewedByUid' in incoming()) &&
+              !('reviewedAt' in incoming())
+            )
+          );
+        allow update: if isVerified() && isValidId(caixinhaId) && isValidId(receiptId) &&
+          isValidReceipt(incoming()) &&
+          incoming().uploadedByUid == existing().uploadedByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(receiptId);
+      }
+
+      match /loans/{loanId} {
+        allow get: if isVerified() && isValidId(caixinhaId) && isValidId(loanId) && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow list: if isVerified() && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow create: if isVerified() && isValidId(caixinhaId) && isValidId(loanId) &&
+          isValidLoan(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow update: if isVerified() && isValidId(caixinhaId) && isValidId(loanId) &&
+          isValidLoan(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(loanId);
+      }
+
+      match /schedules/{scheduleId} {
+        allow get: if isVerified() && isValidId(caixinhaId) && isValidId(scheduleId) && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow list: if isVerified() && (
+          isCaixinhaAdmin(caixinhaId) ||
+          (existing().memberEmail != '' && existing().memberEmail == userEmail())
+        );
+        allow create: if isVerified() && isValidId(caixinhaId) && isValidId(scheduleId) &&
+          isValidSchedule(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isCaixinhaAdmin(caixinhaId) ||
+            (incoming().status == 'scheduled' && incoming().memberEmail == userEmail())
+          );
+        allow update: if isVerified() && isValidId(caixinhaId) && isValidId(scheduleId) &&
+          isValidSchedule(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(scheduleId);
+      }
+
+      match /raffles/{raffleId} {
+        allow get: if isVerified() && isValidId(caixinhaId) && isValidId(raffleId) && (
+          isCaixinhaAdmin(caixinhaId) ||
+          isCaixinhaMember(caixinhaId)
+        );
+        allow list: if isVerified() && (
+          isCaixinhaAdmin(caixinhaId) ||
+          isCaixinhaMember(caixinhaId)
+        );
+        allow create: if isVerified() && isValidId(caixinhaId) && isValidId(raffleId) &&
+          isValidRaffle(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow update: if isVerified() && isValidId(caixinhaId) && isValidId(raffleId) &&
+          isValidRaffle(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isCaixinhaAdmin(caixinhaId);
+        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(raffleId);
+      }
+    }
+  }
+}

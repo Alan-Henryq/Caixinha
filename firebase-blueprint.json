@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil global do usuário autenticado com papel global e chaves PIX pessoais.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "globalRole": { "type": "string", "enum": ["master", "user"] },
+        "pix1Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
+        "pix1Key": { "type": "string", "maxLength": 140 },
+        "pix1Bank": { "type": "string", "maxLength": 80 },
+        "pix2Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
+        "pix2Key": { "type": "string", "maxLength": 140 },
+        "pix2Bank": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "globalRole", "createdAt", "updatedAt"]
+    },
+    "Caixinha": {
+      "title": "Caixinha",
+      "description": "Edição/ciclo configurável de uma caixinha coletiva, com regras financeiras, PIX oficial e permissões dos administradores.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "year": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "closed", "archived"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "adminUids": { "type": "array" },
+        "adminEmails": { "type": "array" },
+        "adminPermissions": { "type": "object" },
+        "rules": { "type": "object" },
+        "officialPix": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "year", "status", "createdBy", "adminUids", "adminEmails", "adminPermissions", "rules", "officialPix", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Participante ou administrador vinculado a uma caixinha, com número de cotas e chaves PIX 1 e 2.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "quotas": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "withdrawn", "removed"] },
+        "joinedAt": { "type": "string", "maxLength": 20 },
+        "withdrawnAt": { "type": "string", "maxLength": 20 },
+        "hasWonRaffle": { "type": "boolean" },
+        "wonRaffleCount": { "type": "number" },
+        "pix1Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
+        "pix1Key": { "type": "string", "maxLength": 140 },
+        "pix1Bank": { "type": "string", "maxLength": 80 },
+        "pix2Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
+        "pix2Key": { "type": "string", "maxLength": 140 },
+        "pix2Bank": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "role", "quotas", "status", "joinedAt", "hasWonRaffle", "wonRaffleCount", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Lançamento financeiro (mensalidade, meta de juros, rifa, juros de empréstimo, multa ou ajuste).",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberEmail": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "enum": ["installment", "min_interest", "raffle", "loan_interest", "loan_principal", "schedule_penalty", "adjustment"] },
+        "referenceMonth": { "type": "number" },
+        "referenceYear": { "type": "number" },
+        "quotaIndex": { "type": "number" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "dueDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "expectedAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paidDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["pending", "in_review", "paid", "overdue", "rejected"] },
+        "receiptId": { "type": "string", "maxLength": 128 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "loanId": { "type": "string", "maxLength": 128 },
+        "raffleId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "memberName", "memberEmail", "type", "referenceMonth", "referenceYear", "label", "dueDate", "expectedAmount", "paidAmount", "status", "createdAt", "updatedAt"]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "Comprovante de pagamento enviado pelo participante ou administrador para conferência e baixa.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberEmail": { "type": "string", "maxLength": 160 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ledgerEntryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ledgerLabel": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "amount": { "type": "number" },
+        "paymentDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "paymentMethod": { "type": "string", "enum": ["pix", "deposit"] },
+        "imageDataUrl": { "type": "string", "minLength": 1, "maxLength": 450000 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "maxLength": 40 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "memberName", "memberEmail", "uploadedByUid", "ledgerEntryId", "ledgerLabel", "amount", "paymentDate", "paymentMethod", "imageDataUrl", "fileName", "status", "createdAt", "updatedAt"]
+    },
+    "Loan": {
+      "title": "Loan",
+      "description": "Empréstimo concedido a um cotista (ou a terceiro sob responsabilidade do cotista), com regra de corte de data.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberEmail": { "type": "string", "maxLength": 160 },
+        "borrowerType": { "type": "string", "enum": ["member", "third_party"] },
+        "thirdPartyName": { "type": "string", "maxLength": 120 },
+        "thirdPartyPhone": { "type": "string", "maxLength": 30 },
+        "principalAmount": { "type": "number" },
+        "remainingPrincipal": { "type": "number" },
+        "interestRate": { "type": "number" },
+        "loanDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "firstInterestDueDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "cutoffApplied": { "type": "string", "enum": ["normal", "shifted_next_month", "exception_month"] },
+        "totalInterestPaid": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "settled"] },
+        "source": { "type": "string", "enum": ["direct", "from_schedule", "from_penalty"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "memberName", "memberEmail", "borrowerType", "principalAmount", "remainingPrincipal", "interestRate", "loanDate", "firstInterestDueDate", "cutoffApplied", "totalInterestPaid", "status", "source", "createdAt", "updatedAt"]
+    },
+    "LoanSchedule": {
+      "title": "LoanSchedule",
+      "description": "Agendamento de empréstimo para o mês seguinte com controle de multa por desistência.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberEmail": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "targetMonth": { "type": "number" },
+        "targetYear": { "type": "number" },
+        "estimatedInterest": { "type": "number" },
+        "penaltyAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["scheduled", "converted_to_loan", "cancelled_paid_penalty", "cancelled_converted_penalty"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "memberName", "memberEmail", "amount", "targetMonth", "targetYear", "estimatedInterest", "penaltyAmount", "status", "createdAt", "updatedAt"]
+    },
+    "Raffle": {
+      "title": "Raffle",
+      "description": "Rifa programada ou extra com prêmio parcial e registro manual de um ou mais ganhadores.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["scheduled", "extra"] },
+        "month": { "type": "number" },
+        "year": { "type": "number" },
+        "ticketAmount": { "type": "number" },
+        "totalCollected": { "type": "number" },
+        "prizeMode": { "type": "string", "enum": ["fixed", "percent", "object"] },
+        "prizeConfigValue": { "type": "number" },
+        "totalPrizePool": { "type": "number" },
+        "netToGeneralPool": { "type": "number" },
+        "objectDescription": { "type": "string", "maxLength": 200 },
+        "winners": { "type": "array" },
+        "status": { "type": "string", "enum": ["open", "drawn", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "kind", "month", "year", "ticketAmount", "totalCollected", "prizeMode", "prizeConfigValue", "totalPrizePool", "netToGeneralPool", "winners", "status", "createdAt", "updatedAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Índice leve para cada usuário (admin ou participante) descobrir com segurança suas caixinhas vinculadas.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "caixinhaId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caixinhaName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "caixinhaYear": { "type": "number" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "status": { "type": "string", "enum": ["active", "withdrawn", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "caixinhaId", "caixinhaName", "caixinhaYear", "memberId", "role", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis globais dos usuários autenticados (PII restrita ao dono e ao Master)."
+    },
+    "/memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "Índice de vínculos de caixinhas por e-mail verificado."
+    },
+    "/caixinhas/{caixinhaId}": {
+      "schema": { "$ref": "#/entities/Caixinha" },
+      "description": "Configurações, regras e PIX oficial de cada caixinha."
+    },
+    "/caixinhas/{caixinhaId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Membros (administradores e participantes) de uma caixinha, suas cotas e chaves PIX."
+    },
+    "/caixinhas/{caixinhaId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Lançamentos financeiros individuais de cada cota/participante."
+    },
+    "/caixinhas/{caixinhaId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/Receipt" },
+      "description": "Comprovantes de pagamento comprimidos aguardando conferência ou já revisados."
+    },
+    "/caixinhas/{caixinhaId}/loans/{loanId}": {
+      "schema": { "$ref": "#/entities/Loan" },
+      "description": "Empréstimos ativos e quitados (próprios ou para terceiros)."
+    },
+    "/caixinhas/{caixinhaId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/LoanSchedule" },
+      "description": "Agendamentos de empréstimo para o mês seguinte."
+    },
+    "/caixinhas/{caixinhaId}/raffles/{raffleId}": {
+      "schema": { "$ref": "#/entities/Raffle" },
+      "description": "Rifas e sorteios com controle de prêmios e vencedores."
+    }
+  }
+}

@@ -1,0 +1,1024 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import {
+  Banknote,
+  Calculator,
+  FileCheck2,
+  Info,
+  KeyRound,
+  LayoutDashboard,
+  ListChecks,
+  LogOut,
+  Menu,
+  Moon,
+  Plus,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Ticket,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  AppSection,
+  Caixinha,
+  LedgerEntry,
+  Loan,
+  LoanSchedule,
+  Member,
+  Raffle,
+  Receipt,
+  UserProfile,
+} from './types';
+import { auth, MASTER_EMAIL, parseFirestoreErrorMessage, testConnection } from './lib/firebase';
+import {
+  addCustomLedgerEntry,
+  addMemberToCaixinha,
+  addRaffleWinner,
+  cancelLoanSchedule,
+  convertScheduleToLoan,
+  createCaixinha,
+  createLoan,
+  createLoanSchedule,
+  createRaffle,
+  deleteCaixinhaDoc,
+  deleteMemberDoc,
+  ensureUserProfile,
+  fetchAccessibleCaixinhas,
+  fetchAllUsersForMaster,
+  fetchReceipts,
+  generateScheduleForMember,
+  loadCaixinhaBundle,
+  markLedgerEntryPaid,
+  reviewReceipt,
+  settleLoan,
+  submitPaymentReceipt,
+  updateCaixinha,
+  updateMemberInCaixinha,
+  updateOwnMemberPix,
+  updateUserProfile,
+} from './lib/db';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ToastContainer, ToastMessage } from './components/Toast';
+import { LoginView } from './components/LoginView';
+import { CreateCaixinhaModal } from './components/CreateCaixinhaModal';
+import { DashboardView } from './components/DashboardView';
+import { MembersView } from './components/MembersView';
+import {
+  LedgerView,
+  ReceiptsView,
+  UploadReceiptModal,
+} from './components/LedgerAndReceiptsView';
+import { LoansView } from './components/LoansView';
+import { RafflesView } from './components/RafflesView';
+import { ClosingView } from './components/ClosingView';
+import { MasterAdminsView, SettingsView } from './components/SettingsAndMasterView';
+import { MyProfileView } from './components/MyProfileView';
+import { AboutView } from './components/AboutView';
+import { EmailVerificationView } from './components/EmailVerificationView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+
+function MainApp() {
+  const [darkMode, setDarkMode] = useState(() => {
+    try {
+      return localStorage.getItem('cf_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+
+  const [caixinhas, setCaixinhas] = useState<Caixinha[]>([]);
+  const [activeCaixinhaId, setActiveCaixinhaId] = useState<string>('');
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+
+  const [members, setMembers] = useState<Member[]>([]);
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
+  const [loans, setLoans] = useState<Loan[]>([]);
+  const [schedules, setSchedules] = useState<LoanSchedule[]>([]);
+  const [raffles, setRaffles] = useState<Raffle[]>([]);
+  const [receipts, setReceipts] = useState<Receipt[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+
+  const [section, setSection] = useState<AppSection>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [uploadEntry, setUploadEntry] = useState<LedgerEntry | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const notify = useCallback((text: string, type: 'success' | 'error' = 'success') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  // Theme sync
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('cf_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  // Startup Firestore connection check
+  useEffect(() => {
+    testConnection();
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setFirebaseUser(u);
+      setEmailVerified(Boolean(u?.emailVerified));
+      if (u && u.emailVerified) {
+        try {
+          const p = await ensureUserProfile(u);
+          setProfile(p);
+        } catch (err) {
+          notify(parseFirestoreErrorMessage(err), 'error');
+        }
+      } else {
+        setProfile(null);
+        setCaixinhas([]);
+        setActiveCaixinhaId('');
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, [notify]);
+
+  const userEmail = (firebaseUser?.email || '').toLowerCase();
+  const isMaster = userEmail === MASTER_EMAIL;
+
+  const activeCaixinha = useMemo(
+    () => caixinhas.find((c) => c.id === activeCaixinhaId) || caixinhas[0] || null,
+    [caixinhas, activeCaixinhaId]
+  );
+
+  const isAdminOfActive = useMemo(() => {
+    if (!activeCaixinha || !firebaseUser) return false;
+    if (isMaster) return true;
+    return (
+      activeCaixinha.adminEmails.includes(userEmail) ||
+      activeCaixinha.adminUids.includes(firebaseUser.uid)
+    );
+  }, [activeCaixinha, firebaseUser, isMaster, userEmail]);
+
+  const currentMember = useMemo(() => {
+    if (!userEmail) return null;
+    return members.find((m) => m.email === userEmail) || null;
+  }, [members, userEmail]);
+
+  const perms = activeCaixinha?.adminPermissions;
+  const canEditRules = isMaster || Boolean(isAdminOfActive && perms?.canEditRules);
+  const canEditPix = isMaster || Boolean(isAdminOfActive && perms?.canEditPix);
+  const canManageMembers = isMaster || Boolean(isAdminOfActive && perms?.canManageMembers);
+  const canApproveReceipts = isMaster || Boolean(isAdminOfActive && perms?.canApproveReceipts);
+  const canManageLoans = isMaster || Boolean(isAdminOfActive && perms?.canManageLoans);
+  const canManageRaffles = isMaster || Boolean(isAdminOfActive && perms?.canManageRaffles);
+  const canCloseCycle = isMaster || Boolean(isAdminOfActive && perms?.canCloseCycle);
+
+  const refreshCaixinhas = useCallback(
+    async (selectId?: string) => {
+      if (!firebaseUser || !userEmail) return;
+      setLoadingWorkspace(true);
+      try {
+        const res = await fetchAccessibleCaixinhas(userEmail, isMaster);
+        setCaixinhas(res.caixinhas);
+        if (selectId && res.caixinhas.some((c) => c.id === selectId)) {
+          setActiveCaixinhaId(selectId);
+        } else if (res.caixinhas.length > 0) {
+          setActiveCaixinhaId((prev) =>
+            res.caixinhas.some((c) => c.id === prev) ? prev : res.caixinhas[0].id
+          );
+        }
+        if (isMaster) {
+          const users = await fetchAllUsersForMaster();
+          setAllUsers(users);
+        }
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      } finally {
+        setLoadingWorkspace(false);
+      }
+    },
+    [firebaseUser, userEmail, isMaster, notify]
+  );
+
+  useEffect(() => {
+    if (firebaseUser && emailVerified && profile) {
+      refreshCaixinhas();
+    }
+  }, [firebaseUser, emailVerified, profile, refreshCaixinhas]);
+
+  const refreshActiveData = useCallback(async () => {
+    if (!activeCaixinha || !userEmail) {
+      setMembers([]);
+      setLedger([]);
+      setLoans([]);
+      setSchedules([]);
+      setRaffles([]);
+      setReceipts([]);
+      return;
+    }
+    setLoadingWorkspace(true);
+    try {
+      const [bundle, recs] = await Promise.all([
+        loadCaixinhaBundle(activeCaixinha.id, userEmail, isAdminOfActive),
+        fetchReceipts(activeCaixinha.id, userEmail, isAdminOfActive),
+      ]);
+      setMembers(bundle.members);
+      setLedger(bundle.ledger);
+      setLoans(bundle.loans);
+      setSchedules(bundle.schedules);
+      setRaffles(bundle.raffles);
+      setReceipts(recs);
+    } catch (err) {
+      notify(parseFirestoreErrorMessage(err), 'error');
+    } finally {
+      setLoadingWorkspace(false);
+    }
+  }, [activeCaixinha, userEmail, isAdminOfActive, notify]);
+
+  useEffect(() => {
+    if (activeCaixinha) {
+      refreshActiveData();
+    }
+  }, [activeCaixinha?.id, isAdminOfActive, refreshActiveData]);
+
+  const pendingReceiptsCount = useMemo(
+    () => receipts.filter((r) => r.status === 'pending').length,
+    [receipts]
+  );
+
+  const navItems: Array<{
+    id: AppSection;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = useMemo(() => {
+    const list: Array<{ id: AppSection; label: string; icon: React.ReactNode; badge?: number }> = [
+      { id: 'dashboard', label: 'Painel', icon: <LayoutDashboard className="w-4 h-4" /> },
+    ];
+    if (isAdminOfActive) {
+      list.push({ id: 'members', label: 'Participantes', icon: <Users className="w-4 h-4" /> });
+    }
+    list.push({ id: 'ledger', label: isAdminOfActive ? 'Lançamentos' : 'Meus pagamentos', icon: <ListChecks className="w-4 h-4" /> });
+    list.push({
+      id: 'receipts',
+      label: 'Comprovantes',
+      icon: <FileCheck2 className="w-4 h-4" />,
+      badge: isAdminOfActive && pendingReceiptsCount > 0 ? pendingReceiptsCount : undefined,
+    });
+    list.push({ id: 'loans', label: 'Empréstimos', icon: <Banknote className="w-4 h-4" /> });
+    list.push({ id: 'raffles', label: 'Rifas e sorteios', icon: <Ticket className="w-4 h-4" /> });
+    if (isAdminOfActive) {
+      list.push({ id: 'closing', label: 'Fechamento', icon: <Calculator className="w-4 h-4" /> });
+      list.push({ id: 'settings', label: 'Configurações', icon: <Settings className="w-4 h-4" /> });
+    }
+    if (isMaster) {
+      list.push({ id: 'master_admins', label: 'Admins e acessos', icon: <ShieldCheck className="w-4 h-4" /> });
+    }
+    list.push({ id: 'my_profile', label: 'Meu PIX e perfil', icon: <KeyRound className="w-4 h-4" /> });
+    list.push({ id: 'about', label: 'Sobre e orientações', icon: <Info className="w-4 h-4" /> });
+    return list;
+  }, [isAdminOfActive, isMaster, pendingReceiptsCount]);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <div className="text-sm text-slate-500 dark:text-slate-400">Carregando...</div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return <LoginView darkMode={darkMode} onToggleTheme={() => setDarkMode((d) => !d)} />;
+  }
+
+  if (!emailVerified) {
+    return (
+      <EmailVerificationView
+        user={firebaseUser}
+        onVerified={async (freshUser) => {
+          setFirebaseUser(freshUser);
+          setEmailVerified(true);
+          try {
+            const p = await ensureUserProfile(freshUser);
+            setProfile(p);
+          } catch (err) {
+            notify(parseFirestoreErrorMessage(err), 'error');
+          }
+        }}
+      />
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <div className="text-sm text-slate-500 dark:text-slate-400">Carregando perfil...</div>
+      </div>
+    );
+  }
+
+  const roleLabel = isMaster ? 'Master' : isAdminOfActive ? 'Administrador' : 'Participante';
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
+      {/* Sidebar desktop */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0 sticky top-0 h-screen">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+            <Wallet className="w-4 h-4" />
+          </div>
+          <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            Caixinha Fácil
+          </span>
+        </div>
+
+        {/* Seletor de caixinha */}
+        <div className="p-4 border-b border-slate-100 dark:border-slate-800 space-y-2">
+          <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            Caixinha ativa
+          </label>
+          {caixinhas.length > 0 ? (
+            <select
+              value={activeCaixinha?.id || ''}
+              onChange={(e) => {
+                setActiveCaixinhaId(e.target.value);
+                setSection('dashboard');
+              }}
+              className="w-full px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+            >
+              {caixinhas.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.year})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="text-xs text-slate-400">Nenhuma caixinha</div>
+          )}
+          {isMaster && (
+            <button
+              onClick={() => setCreateModalOpen(true)}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Criar caixinha
+            </button>
+          )}
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+          {navItems.map((item) => {
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setSection(item.id)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 truncate">
+                  {item.icon}
+                  {item.label}
+                </span>
+                {item.badge !== undefined && (
+                  <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+              {profile.displayName}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {roleLabel} · {profile.email}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setDarkMode((d) => !d)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {darkMode ? 'Claro' : 'Escuro'}
+            </button>
+            <button
+              onClick={() => signOut(auth)}
+              aria-label="Sair"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/40 dark:hover:text-red-400 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sair
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/50"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full">
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span className="font-bold text-slate-900 dark:text-white">Caixinha Fácil</span>
+              <button
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-100 dark:border-slate-800 space-y-2">
+              {caixinhas.length > 0 && (
+                <select
+                  value={activeCaixinha?.id || ''}
+                  onChange={(e) => {
+                    setActiveCaixinhaId(e.target.value);
+                    setSection('dashboard');
+                  }}
+                  className="w-full px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                >
+                  {caixinhas.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.year})
+                    </option>
+                  ))}
+                </select>
+              )}
+              {isMaster && (
+                <button
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setCreateModalOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-400"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Criar caixinha
+                </button>
+              )}
+            </div>
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setSection(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg ${
+                    section === item.id
+                      ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    {item.icon}
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && (
+                    <span className="font-mono text-xs font-semibold text-amber-600">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </nav>
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <PWAInstallButton fullWidth label="Instalar aplicativo" />
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setDarkMode((d) => !d)}
+                  className="flex-1 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700"
+                >
+                  {darkMode ? 'Modo claro' : 'Modo escuro'}
+                </button>
+                <button
+                  onClick={() => signOut(auth)}
+                  className="flex-1 py-2 text-xs rounded-lg border border-red-200 dark:border-red-900 text-red-600"
+                >
+                  Sair
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Abrir menu"
+              className="lg:hidden p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
+                {activeCaixinha ? activeCaixinha.name : 'Caixinha Fácil'}
+              </h1>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {activeCaixinha
+                  ? `Ciclo ${activeCaixinha.year} · ${
+                      activeCaixinha.status === 'active' ? 'Ativo' : 'Encerrado'
+                    } · ${roleLabel}`
+                  : roleLabel}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            {isMaster && (
+              <button
+                onClick={() => setCreateModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nova caixinha
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto">
+          {!activeCaixinha ? (
+            section === 'my_profile' ? (
+              <MyProfileView
+                profile={profile}
+                currentMember={null}
+                onSave={async (data) => {
+                  try {
+                    await updateUserProfile(profile.uid, data);
+                    setProfile({ ...profile, ...data });
+                    notify('Perfil e chaves PIX salvos com sucesso.');
+                  } catch (err) {
+                    notify(parseFirestoreErrorMessage(err), 'error');
+                  }
+                }}
+              />
+            ) : section === 'about' ? (
+              <AboutView />
+            ) : (
+              <div className="max-w-xl mx-auto mt-10 p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center">
+                <div className="w-12 h-12 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto mb-4">
+                  <Wallet className="w-6 h-6" />
+                </div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                  {isMaster
+                    ? 'Crie sua primeira caixinha'
+                    : 'Você ainda não está vinculado a uma caixinha'}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 mt-2 leading-relaxed">
+                  {isMaster
+                    ? 'Configure o nome, o ano, as regras financeiras e comece a adicionar os administradores e participantes.'
+                    : `Peça ao administrador da sua caixinha para cadastrar o seu e-mail (${profile.email}) para liberar seu painel, cotas e comprovantes.`}
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                  {isMaster ? (
+                    <button
+                      onClick={() => setCreateModalOpen(true)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Criar caixinha
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setSection('my_profile')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      Cadastrar minhas chaves PIX
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setSection('about')}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Info className="w-4 h-4" />
+                    Sobre e orientações
+                  </button>
+                </div>
+              </div>
+            )
+          ) : loadingWorkspace && members.length === 0 && section !== 'my_profile' && section !== 'about' ? (
+            <div className="space-y-4 animate-pulse">
+              <div className="h-20 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-28 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
+                ))}
+              </div>
+              <div className="h-72 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
+            </div>
+          ) : (
+            <>
+              {section === 'dashboard' && (
+                <DashboardView
+                  caixinha={activeCaixinha}
+                  isAdminView={isAdminOfActive}
+                  canEditPix={canEditPix}
+                  currentMember={currentMember}
+                  members={members}
+                  ledger={ledger}
+                  loans={loans}
+                  raffles={raffles}
+                  receipts={receipts}
+                  onNavigate={setSection}
+                  onEditPix={() => setSection('settings')}
+                  onUploadReceiptForEntry={(entry) => setUploadEntry(entry)}
+                  onNotify={(msg) => notify(msg)}
+                />
+              )}
+
+              {section === 'members' && isAdminOfActive && (
+                <MembersView
+                  caixinha={activeCaixinha}
+                  isMaster={isMaster}
+                  canManageMembers={canManageMembers}
+                  members={members}
+                  ledger={ledger}
+                  loans={loans}
+                  raffles={raffles}
+                  onNotify={(msg) => notify(msg)}
+                  onAddMember={async (input) => {
+                    try {
+                      await addMemberToCaixinha(activeCaixinha, input);
+                      notify(`${input.name} cadastrado(a) com sucesso.`);
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onUpdateMember={async (member, updates) => {
+                    try {
+                      await updateMemberInCaixinha(activeCaixinha, member, updates, isMaster);
+                      notify('Cadastro atualizado.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onGenerateSchedule={async (member) => {
+                    try {
+                      await generateScheduleForMember(activeCaixinha, member);
+                      notify(`Cronograma gerado para ${member.name}.`);
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onDeleteMember={async (member) => {
+                    try {
+                      await deleteMemberDoc(activeCaixinha, member);
+                      notify(`${member.name} removido(a).`);
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'ledger' && (
+                <LedgerView
+                  caixinha={activeCaixinha}
+                  isAdminView={isAdminOfActive}
+                  members={members}
+                  ledger={ledger}
+                  onUploadReceipt={(entry) => setUploadEntry(entry)}
+                  onMarkPaid={async (entry, amount, paidDate) => {
+                    try {
+                      await markLedgerEntryPaid(activeCaixinha.id, entry, amount, paidDate);
+                      notify('Baixa registrada com sucesso.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onAddCustomEntry={async (input) => {
+                    try {
+                      await addCustomLedgerEntry(activeCaixinha.id, {
+                        memberId: input.member.id,
+                        memberName: input.member.name,
+                        memberEmail: input.member.email,
+                        type: input.type,
+                        referenceMonth: input.month,
+                        referenceYear: input.year,
+                        label: input.label,
+                        dueDate: input.dueDate,
+                        expectedAmount: input.expectedAmount,
+                        paidAmount: input.paidAmount,
+                        paidDate: input.paidAmount > 0 ? input.dueDate : '',
+                      });
+                      notify('Lançamento adicionado.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'receipts' && (
+                <ReceiptsView
+                  isAdminView={isAdminOfActive}
+                  canApprove={canApproveReceipts}
+                  receipts={receipts}
+                  onReview={async (receipt, decision, reason) => {
+                    try {
+                      await reviewReceipt(activeCaixinha.id, receipt, decision, reason);
+                      notify(
+                        decision === 'approved'
+                          ? 'Comprovante aprovado e baixa efetuada.'
+                          : 'Comprovante recusado.'
+                      );
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'loans' && (
+                <LoansView
+                  caixinha={activeCaixinha}
+                  isAdminView={isAdminOfActive}
+                  canManageLoans={canManageLoans}
+                  currentMember={currentMember}
+                  members={members}
+                  loans={loans}
+                  schedules={schedules}
+                  onCreateLoan={async (member, input) => {
+                    try {
+                      await createLoan(activeCaixinha, member, input);
+                      notify('Empréstimo registrado e 1º juros gerado.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onSettleLoan={async (loan, amount) => {
+                    try {
+                      await settleLoan(activeCaixinha.id, loan, amount);
+                      notify('Amortização registrada.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onCreateSchedule={async (member, input) => {
+                    try {
+                      await createLoanSchedule(activeCaixinha, member, input);
+                      notify('Agendamento registrado.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onCancelSchedule={async (sch, member, convert) => {
+                    try {
+                      await cancelLoanSchedule(activeCaixinha, sch, member, convert);
+                      notify(
+                        convert
+                          ? 'Multa convertida em empréstimo.'
+                          : 'Multa lançada no extrato do cotista.'
+                      );
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onConvertSchedule={async (sch, member) => {
+                    try {
+                      await convertScheduleToLoan(activeCaixinha, sch, member);
+                      notify('Agendamento efetivado como empréstimo.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'raffles' && (
+                <RafflesView
+                  caixinha={activeCaixinha}
+                  isAdminView={isAdminOfActive}
+                  canManageRaffles={canManageRaffles}
+                  members={members}
+                  raffles={raffles}
+                  onCreateRaffle={async (input) => {
+                    try {
+                      await createRaffle(
+                        activeCaixinha,
+                        input,
+                        members.filter((m) => m.status === 'active')
+                      );
+                      notify('Rifa criada com sucesso.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onAddWinner={async (raffle, winner) => {
+                    try {
+                      await addRaffleWinner(activeCaixinha.id, raffle, winner);
+                      notify(`Ganhador ${winner.memberName} registrado!`);
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'closing' && isAdminOfActive && (
+                <ClosingView
+                  caixinha={activeCaixinha}
+                  isAdminView={isAdminOfActive}
+                  canCloseCycle={canCloseCycle}
+                  members={members}
+                  ledger={ledger}
+                  loans={loans}
+                  raffles={raffles}
+                  onNotify={(msg) => notify(msg)}
+                  onCloseCycle={async () => {
+                    try {
+                      await updateCaixinha(activeCaixinha.id, { status: 'closed' });
+                      notify('Ciclo encerrado.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'settings' && isAdminOfActive && (
+                <SettingsView
+                  caixinha={activeCaixinha}
+                  canEditRules={canEditRules}
+                  canEditPix={canEditPix}
+                  isMaster={isMaster}
+                  onSave={async (payload) => {
+                    try {
+                      await updateCaixinha(activeCaixinha.id, payload);
+                      notify('Configurações salvas.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onDeleteCaixinha={async () => {
+                    try {
+                      await deleteCaixinhaDoc(activeCaixinha.id);
+                      notify('Caixinha excluída.');
+                      await refreshCaixinhas();
+                      setSection('dashboard');
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'master_admins' && isMaster && (
+                <MasterAdminsView
+                  caixinha={activeCaixinha}
+                  masterEmail={MASTER_EMAIL}
+                  allUsers={allUsers}
+                  onSavePermissions={async (adminPermissions) => {
+                    try {
+                      await updateCaixinha(activeCaixinha.id, { adminPermissions });
+                      notify('Permissões atualizadas.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onUpdateAdminEmails={async (adminEmails) => {
+                    try {
+                      await updateCaixinha(activeCaixinha.id, { adminEmails });
+                      notify('Lista de administradores atualizada.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'my_profile' && (
+                <MyProfileView
+                  profile={profile}
+                  currentMember={currentMember}
+                  onSave={async (data) => {
+                    try {
+                      await updateUserProfile(profile.uid, data);
+                      setProfile({ ...profile, ...data });
+                      if (currentMember) {
+                        await updateOwnMemberPix(activeCaixinha.id, currentMember.id, {
+                          phone: data.phone,
+                          pix1Type: data.pix1Type,
+                          pix1Key: data.pix1Key,
+                          pix1Bank: data.pix1Bank,
+                          pix2Type: data.pix2Type,
+                          pix2Key: data.pix2Key,
+                          pix2Bank: data.pix2Bank,
+                        });
+                      }
+                      notify('Perfil e chaves PIX atualizados.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                />
+              )}
+
+              {section === 'about' && <AboutView />}
+            </>
+          )}
+        </main>
+      </div>
+
+      <CreateCaixinhaModal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        onSubmit={async (data) => {
+          const newId = await createCaixinha({
+            ...data,
+            creatorUid: firebaseUser.uid,
+            creatorEmail: userEmail,
+            creatorName: profile.displayName,
+          });
+          notify(`Caixinha "${data.name}" criada com sucesso!`);
+          await refreshCaixinhas(newId);
+          setSection('members');
+        }}
+      />
+
+      {activeCaixinha && (
+        <UploadReceiptModal
+          open={Boolean(uploadEntry)}
+          entry={uploadEntry}
+          caixinha={activeCaixinha}
+          onClose={() => setUploadEntry(null)}
+          onNotify={(msg) => notify(msg)}
+          onSubmit={async (entry, input) => {
+            await submitPaymentReceipt(activeCaixinha.id, entry, input);
+            notify('Comprovante enviado para conferência!');
+            await refreshActiveData();
+          }}
+        />
+      )}
+
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MainApp />
+      <OfflineIndicator />
+    </ErrorBoundary>
+  );
+}

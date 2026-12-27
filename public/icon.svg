@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Caixinha Fácil">
+  <rect width="512" height="512" rx="108" fill="#0f766e" />
+  <rect x="96" y="136" width="320" height="240" rx="44" fill="none" stroke="#ffffff" stroke-width="28" />
+  <path d="M96 220h320" stroke="#ffffff" stroke-width="24" />
+  <rect x="304" y="256" width="112" height="68" rx="22" fill="#0f766e" stroke="#ffffff" stroke-width="24" />
+  <circle cx="348" cy="290" r="14" fill="#ffffff" />
+  <rect x="148" y="168" width="112" height="22" rx="11" fill="#99f6e4" />
+</svg>

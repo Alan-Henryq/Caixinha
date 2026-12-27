@@ -1,0 +1,6 @@
+{
+  "name": "Caixinha Fácil",
+  "description": "Plataforma reutilizável para gestão de caixinhas coletivas com regras configuráveis, comprovantes, empréstimos, rifas com sorteios e fechamento automático.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

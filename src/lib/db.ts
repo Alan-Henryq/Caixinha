@@ -1,0 +1,1098 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  AdminPermissions,
+  Caixinha,
+  CaixinhaRules,
+  CaixinhaStatus,
+  DEFAULT_ADMIN_PERMISSIONS,
+  EMPTY_OFFICIAL_PIX,
+  LedgerEntry,
+  Loan,
+  LoanSchedule,
+  Member,
+  MemberRole,
+  MemberStatus,
+  Membership,
+  OfficialPix,
+  PaymentMethod,
+  PixKeyType,
+  Raffle,
+  RaffleWinner,
+  UserProfile,
+} from '../types';
+import { auth, db, handleFirestoreError, MASTER_EMAIL, OperationType } from './firebase';
+import {
+  buildIsoDate,
+  calculateFirstInterestDueDate,
+  generateSafeId,
+  getMemberDocId,
+  getMembershipDocId,
+  MONTH_NAMES,
+  normalizeEmail,
+  todayISO,
+} from './finance';
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const out = {} as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as T;
+}
+
+export async function ensureUserProfile(firebaseUser: {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+}): Promise<UserProfile> {
+  const email = normalizeEmail(firebaseUser.email || '');
+  const ref = doc(db, 'users', firebaseUser.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return snap.data() as UserProfile;
+    }
+    const isMasterUser = email === MASTER_EMAIL;
+    const payload = stripUndefined({
+      uid: firebaseUser.uid,
+      displayName: (firebaseUser.displayName || email.split('@')[0] || 'Usuário').slice(0, 120),
+      email,
+      globalRole: isMasterUser ? 'master' : 'user',
+      pix1Type: '' as PixKeyType,
+      pix1Key: '',
+      pix1Bank: '',
+      pix2Type: '' as PixKeyType,
+      pix2Key: '',
+      pix2Bank: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(ref, payload);
+    const fresh = await getDoc(ref);
+    return fresh.data() as UserProfile;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
+  }
+}
+
+export async function updateUserProfile(
+  uid: string,
+  updates: {
+    displayName: string;
+    phone?: string;
+    pix1Type: PixKeyType;
+    pix1Key: string;
+    pix1Bank: string;
+    pix2Type: PixKeyType;
+    pix2Key: string;
+    pix2Bank: string;
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(
+      doc(db, 'users', uid),
+      stripUndefined({
+        displayName: updates.displayName.trim().slice(0, 120),
+        phone: (updates.phone || '').trim().slice(0, 30),
+        pix1Type: updates.pix1Type,
+        pix1Key: updates.pix1Key.trim().slice(0, 140),
+        pix1Bank: updates.pix1Bank.trim().slice(0, 80),
+        pix2Type: updates.pix2Type,
+        pix2Key: updates.pix2Key.trim().slice(0, 140),
+        pix2Bank: updates.pix2Bank.trim().slice(0, 80),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchAllUsersForMaster(): Promise<UserProfile[]> {
+  try {
+    const q = query(collection(db, 'users'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as UserProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+export async function fetchAccessibleCaixinhas(
+  email: string,
+  isMasterUser: boolean
+): Promise<{ caixinhas: Caixinha[]; memberships: Membership[] }> {
+  const norm = normalizeEmail(email);
+  try {
+    const membershipQ = isMasterUser
+      ? query(collection(db, 'memberships'), limit(100))
+      : query(collection(db, 'memberships'), where('email', '==', norm), limit(50));
+    const mSnap = await getDocs(membershipQ);
+    const memberships = mSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Membership, 'id'>) }));
+
+    if (isMasterUser) {
+      const cSnap = await getDocs(query(collection(db, 'caixinhas'), limit(50)));
+      const caixinhas = cSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Caixinha, 'id'>) }))
+        .sort((a, b) => b.year - a.year || a.name.localeCompare(b.name));
+      return { caixinhas, memberships };
+    }
+
+    const uniqueIds = Array.from(new Set(memberships.map((m) => m.caixinhaId)));
+    const fetched: Caixinha[] = [];
+    for (const cid of uniqueIds) {
+      try {
+        const cSnap = await getDoc(doc(db, 'caixinhas', cid));
+        if (cSnap.exists()) {
+          fetched.push({ id: cSnap.id, ...(cSnap.data() as Omit<Caixinha, 'id'>) });
+        }
+      } catch {
+        // skip inaccessible
+      }
+    }
+    fetched.sort((a, b) => b.year - a.year || a.name.localeCompare(b.name));
+    return { caixinhas: fetched, memberships };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'caixinhas');
+  }
+}
+
+export async function createCaixinha(input: {
+  name: string;
+  year: number;
+  rules: CaixinhaRules;
+  officialPix: OfficialPix;
+  adminPermissions?: AdminPermissions;
+  creatorUid: string;
+  creatorEmail: string;
+  creatorName: string;
+}): Promise<string> {
+  const id = generateSafeId('cx');
+  const normEmail = normalizeEmail(input.creatorEmail);
+  const path = `caixinhas/${id}`;
+  try {
+    await setDoc(doc(db, 'caixinhas', id), {
+      name: input.name.trim().slice(0, 120),
+      year: input.year,
+      status: 'active' as CaixinhaStatus,
+      createdBy: input.creatorUid,
+      adminUids: [input.creatorUid],
+      adminEmails: [normEmail],
+      adminPermissions: input.adminPermissions || DEFAULT_ADMIN_PERMISSIONS,
+      rules: input.rules,
+      officialPix: {
+        ...EMPTY_OFFICIAL_PIX,
+        ...input.officialPix,
+      },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCaixinha(
+  caixinhaId: string,
+  payload: Partial<{
+    name: string;
+    year: number;
+    status: CaixinhaStatus;
+    rules: CaixinhaRules;
+    officialPix: OfficialPix;
+    adminPermissions: AdminPermissions;
+    adminEmails: string[];
+    adminUids: string[];
+  }>
+): Promise<void> {
+  const path = `caixinhas/${caixinhaId}`;
+  try {
+    await updateDoc(
+      doc(db, 'caixinhas', caixinhaId),
+      stripUndefined({
+        ...payload,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCaixinhaDoc(caixinhaId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'caixinhas', caixinhaId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `caixinhas/${caixinhaId}`);
+  }
+}
+
+export async function loadCaixinhaBundle(
+  caixinhaId: string,
+  email: string,
+  isAdminView: boolean
+): Promise<{
+  members: Member[];
+  ledger: LedgerEntry[];
+  loans: Loan[];
+  schedules: LoanSchedule[];
+  raffles: Raffle[];
+}> {
+  const norm = normalizeEmail(email);
+  try {
+    const membersQ = isAdminView
+      ? query(collection(db, 'caixinhas', caixinhaId, 'members'), limit(200))
+      : query(
+          collection(db, 'caixinhas', caixinhaId, 'members'),
+          where('email', '==', norm),
+          limit(10)
+        );
+    const ledgerQ = isAdminView
+      ? query(collection(db, 'caixinhas', caixinhaId, 'ledger'), limit(1000))
+      : query(
+          collection(db, 'caixinhas', caixinhaId, 'ledger'),
+          where('memberEmail', '==', norm),
+          limit(200)
+        );
+    const loansQ = isAdminView
+      ? query(collection(db, 'caixinhas', caixinhaId, 'loans'), limit(300))
+      : query(
+          collection(db, 'caixinhas', caixinhaId, 'loans'),
+          where('memberEmail', '==', norm),
+          limit(100)
+        );
+    const schedulesQ = isAdminView
+      ? query(collection(db, 'caixinhas', caixinhaId, 'schedules'), limit(200))
+      : query(
+          collection(db, 'caixinhas', caixinhaId, 'schedules'),
+          where('memberEmail', '==', norm),
+          limit(50)
+        );
+    const rafflesQ = query(collection(db, 'caixinhas', caixinhaId, 'raffles'), limit(50));
+
+    const [mSnap, lSnap, loanSnap, sSnap, rSnap] = await Promise.all([
+      getDocs(membersQ),
+      getDocs(ledgerQ),
+      getDocs(loansQ),
+      getDocs(schedulesQ),
+      getDocs(rafflesQ),
+    ]);
+
+    return {
+      members: mSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Member, 'id'>) }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      ledger: lSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<LedgerEntry, 'id'>) }))
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.memberName.localeCompare(b.memberName)),
+      loans: loanSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Loan, 'id'>) }))
+        .sort((a, b) => b.loanDate.localeCompare(a.loanDate)),
+      schedules: sSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<LoanSchedule, 'id'>) }))
+        .sort((a, b) => b.targetYear - a.targetYear || b.targetMonth - a.targetMonth),
+      raffles: rSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Raffle, 'id'>) }))
+        .sort((a, b) => a.year - b.year || a.month - b.month),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `caixinhas/${caixinhaId}`);
+  }
+}
+
+export async function generateScheduleForMember(
+  caixinha: Caixinha,
+  member: Pick<Member, 'id' | 'name' | 'email' | 'quotas'>
+): Promise<void> {
+  if (member.quotas <= 0) return;
+  const rules = caixinha.rules;
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  // 1. Mensalidades (1 por mês, multiplicada pelas cotas)
+  for (let i = 0; i < rules.installmentCount; i++) {
+    const totalMonthIndex = rules.startMonth - 1 + i;
+    const year = caixinha.year + Math.floor(totalMonthIndex / 12);
+    const month = (totalMonthIndex % 12) + 1;
+    const dueDate = buildIsoDate(year, month, rules.dueDay);
+    const entryId = `inst_${member.id}_${year}_${String(month).padStart(2, '0')}`;
+    const ref = doc(db, 'caixinhas', caixinha.id, 'ledger', entryId);
+    batch.set(ref, {
+      memberId: member.id,
+      memberName: member.name,
+      memberEmail: normalizeEmail(member.email),
+      type: 'installment',
+      referenceMonth: month,
+      referenceYear: year,
+      quotaIndex: 0,
+      label: `Mensalidade ${MONTH_NAMES[month - 1]}/${year} (${member.quotas} ${member.quotas === 1 ? 'cota' : 'cotas'})`,
+      dueDate,
+      expectedAmount: Number((rules.installmentAmount * member.quotas).toFixed(2)),
+      paidAmount: 0,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  // 2. Meta mínima de juros (parcelas configuráveis)
+  const totalMinInt = rules.minInterestPerQuota * member.quotas;
+  if (totalMinInt > 0 && rules.minInterestInstallmentCount > 0) {
+    const perParcel = Number((totalMinInt / rules.minInterestInstallmentCount).toFixed(2));
+    for (let i = 0; i < rules.minInterestInstallmentCount; i++) {
+      const dueDate =
+        rules.minInterestDueDates[i] ||
+        buildIsoDate(caixinha.year, Math.min(12, Math.round(((i + 1) * 12) / rules.minInterestInstallmentCount)), rules.dueDay);
+      const [yStr, mStr] = dueDate.split('-');
+      const refYear = Number(yStr) || caixinha.year;
+      const refMonth = Number(mStr) || 6;
+      const entryId = `minint_${member.id}_${i + 1}`;
+      const ref = doc(db, 'caixinhas', caixinha.id, 'ledger', entryId);
+      const amount =
+        i === rules.minInterestInstallmentCount - 1
+          ? Number((totalMinInt - perParcel * (rules.minInterestInstallmentCount - 1)).toFixed(2))
+          : perParcel;
+      batch.set(ref, {
+        memberId: member.id,
+        memberName: member.name,
+        memberEmail: normalizeEmail(member.email),
+        type: 'min_interest',
+        referenceMonth: refMonth,
+        referenceYear: refYear,
+        quotaIndex: i + 1,
+        label: `Meta de Juros ${i + 1}/${rules.minInterestInstallmentCount}`,
+        dueDate,
+        expectedAmount: amount,
+        paidAmount: 0,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  // 3. Rifas programadas
+  if (rules.raffleAmount > 0 && rules.raffleMonths.length > 0) {
+    for (const m of rules.raffleMonths) {
+      if (m < 1 || m > 12) continue;
+      const dueDate = buildIsoDate(caixinha.year, m, rules.dueDay);
+      const entryId = `raffle_${member.id}_${caixinha.year}_${String(m).padStart(2, '0')}`;
+      const ref = doc(db, 'caixinhas', caixinha.id, 'ledger', entryId);
+      batch.set(ref, {
+        memberId: member.id,
+        memberName: member.name,
+        memberEmail: normalizeEmail(member.email),
+        type: 'raffle',
+        referenceMonth: m,
+        referenceYear: caixinha.year,
+        quotaIndex: 0,
+        label: `Rifa ${MONTH_NAMES[m - 1]}/${caixinha.year} (${member.quotas} ${member.quotas === 1 ? 'cota' : 'cotas'})`,
+        dueDate,
+        expectedAmount: Number((rules.raffleAmount * member.quotas).toFixed(2)),
+        paidAmount: 0,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/ledger`);
+  }
+}
+
+export async function addMemberToCaixinha(
+  caixinha: Caixinha,
+  input: {
+    name: string;
+    email: string;
+    phone?: string;
+    role: MemberRole;
+    quotas: number;
+    pix1Type: PixKeyType;
+    pix1Key: string;
+    pix1Bank: string;
+    pix2Type: PixKeyType;
+    pix2Key: string;
+    pix2Bank: string;
+    notes?: string;
+    generateSchedule: boolean;
+  }
+): Promise<Member> {
+  const normEmail = normalizeEmail(input.email);
+  const memberId = getMemberDocId(normEmail);
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  const memberPayload = stripUndefined({
+    name: input.name.trim().slice(0, 120),
+    email: normEmail,
+    phone: (input.phone || '').trim().slice(0, 30),
+    role: input.role,
+    quotas: Math.max(0, Math.min(50, Math.floor(input.quotas))),
+    status: 'active' as MemberStatus,
+    joinedAt: todayISO(),
+    hasWonRaffle: false,
+    wonRaffleCount: 0,
+    pix1Type: input.pix1Type,
+    pix1Key: input.pix1Key.trim().slice(0, 140),
+    pix1Bank: input.pix1Bank.trim().slice(0, 80),
+    pix2Type: input.pix2Type,
+    pix2Key: input.pix2Key.trim().slice(0, 140),
+    pix2Bank: input.pix2Bank.trim().slice(0, 80),
+    notes: (input.notes || '').trim().slice(0, 500),
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  batch.set(doc(db, 'caixinhas', caixinha.id, 'members', memberId), memberPayload);
+
+  if (normEmail) {
+    const msId = getMembershipDocId(caixinha.id, memberId);
+    batch.set(doc(db, 'memberships', msId), {
+      email: normEmail,
+      caixinhaId: caixinha.id,
+      caixinhaName: caixinha.name,
+      caixinhaYear: caixinha.year,
+      memberId,
+      role: input.role,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    if (input.role === 'admin' && !caixinha.adminEmails.includes(normEmail) && caixinha.adminEmails.length < 10) {
+      batch.update(doc(db, 'caixinhas', caixinha.id), {
+        adminEmails: [...caixinha.adminEmails, normEmail],
+        updatedAt: now,
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+    const freshSnap = await getDoc(doc(db, 'caixinhas', caixinha.id, 'members', memberId));
+    const createdMember = { id: freshSnap.id, ...(freshSnap.data() as Omit<Member, 'id'>) };
+
+    if (input.generateSchedule && createdMember.quotas > 0) {
+      await generateScheduleForMember(caixinha, createdMember);
+    }
+    return createdMember;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/members/${memberId}`);
+  }
+}
+
+export async function updateMemberInCaixinha(
+  caixinha: Caixinha,
+  member: Member,
+  updates: Partial<{
+    name: string;
+    email: string;
+    phone: string;
+    role: MemberRole;
+    quotas: number;
+    status: MemberStatus;
+    withdrawnAt: string;
+    pix1Type: PixKeyType;
+    pix1Key: string;
+    pix1Bank: string;
+    pix2Type: PixKeyType;
+    pix2Key: string;
+    pix2Bank: string;
+    notes: string;
+  }>,
+  isMasterUser: boolean
+): Promise<void> {
+  const path = `caixinhas/${caixinha.id}/members/${member.id}`;
+  try {
+    const cleanUpdates = stripUndefined({
+      ...updates,
+      email: updates.email !== undefined ? normalizeEmail(updates.email) : undefined,
+      updatedAt: serverTimestamp(),
+    });
+    await updateDoc(doc(db, 'caixinhas', caixinha.id, 'members', member.id), cleanUpdates);
+
+    const newEmail = updates.email !== undefined ? normalizeEmail(updates.email) : member.email;
+    const newRole = updates.role ?? member.role;
+    const newStatus = updates.status ?? member.status;
+
+    if (newEmail) {
+      const msId = getMembershipDocId(caixinha.id, member.id);
+      await setDoc(doc(db, 'memberships', msId), {
+        email: newEmail,
+        caixinhaId: caixinha.id,
+        caixinhaName: caixinha.name,
+        caixinhaYear: caixinha.year,
+        memberId: member.id,
+        role: newRole,
+        status: newStatus,
+        createdAt: member.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (isMasterUser && updates.role !== undefined) {
+      let nextAdminEmails = [...caixinha.adminEmails];
+      if (newRole === 'admin' && newEmail && !nextAdminEmails.includes(newEmail) && nextAdminEmails.length < 10) {
+        nextAdminEmails.push(newEmail);
+      } else if (newRole === 'member' && newEmail && newEmail !== MASTER_EMAIL) {
+        nextAdminEmails = nextAdminEmails.filter((e) => e !== newEmail);
+      }
+      await updateDoc(doc(db, 'caixinhas', caixinha.id), {
+        adminEmails: nextAdminEmails,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateOwnMemberPix(
+  caixinhaId: string,
+  memberId: string,
+  updates: {
+    phone: string;
+    pix1Type: PixKeyType;
+    pix1Key: string;
+    pix1Bank: string;
+    pix2Type: PixKeyType;
+    pix2Key: string;
+    pix2Bank: string;
+  }
+): Promise<void> {
+  const path = `caixinhas/${caixinhaId}/members/${memberId}`;
+  try {
+    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'members', memberId), {
+      linkedUid: auth.currentUser?.uid || '',
+      phone: updates.phone.trim().slice(0, 30),
+      pix1Type: updates.pix1Type,
+      pix1Key: updates.pix1Key.trim().slice(0, 140),
+      pix1Bank: updates.pix1Bank.trim().slice(0, 80),
+      pix2Type: updates.pix2Type,
+      pix2Key: updates.pix2Key.trim().slice(0, 140),
+      pix2Bank: updates.pix2Bank.trim().slice(0, 80),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMemberDoc(caixinha: Caixinha, member: Member): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'caixinhas', caixinha.id, 'members', member.id));
+    if (member.email) {
+      batch.delete(doc(db, 'memberships', getMembershipDocId(caixinha.id, member.id)));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `caixinhas/${caixinha.id}/members/${member.id}`);
+  }
+}
+
+export async function markLedgerEntryPaid(
+  caixinhaId: string,
+  entry: LedgerEntry,
+  paidAmount: number,
+  paidDate: string,
+  notes?: string
+): Promise<void> {
+  const path = `caixinhas/${caixinhaId}/ledger/${entry.id}`;
+  try {
+    const nextStatus = paidAmount >= entry.expectedAmount - 0.01 ? 'paid' : 'pending';
+    await updateDoc(
+      doc(db, 'caixinhas', caixinhaId, 'ledger', entry.id),
+      stripUndefined({
+        paidAmount,
+        paidDate,
+        status: nextStatus,
+        notes: notes !== undefined ? notes.slice(0, 500) : entry.notes,
+        rejectionReason: '',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    if (entry.type === 'loan_interest' && entry.loanId && paidAmount > entry.paidAmount) {
+      const delta = paidAmount - entry.paidAmount;
+      await updateDoc(doc(db, 'caixinhas', caixinhaId, 'loans', entry.loanId), {
+        totalInterestPaid: increment(delta),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function addCustomLedgerEntry(
+  caixinhaId: string,
+  input: {
+    memberId: string;
+    memberName: string;
+    memberEmail: string;
+    type: LedgerEntry['type'];
+    referenceMonth: number;
+    referenceYear: number;
+    label: string;
+    dueDate: string;
+    expectedAmount: number;
+    paidAmount?: number;
+    paidDate?: string;
+    notes?: string;
+    loanId?: string;
+    raffleId?: string;
+  }
+): Promise<string> {
+  const id = generateSafeId('ldg');
+  const paid = input.paidAmount ?? 0;
+  const status = paid >= input.expectedAmount - 0.01 && input.expectedAmount > 0 ? 'paid' : 'pending';
+  try {
+    await setDoc(
+      doc(db, 'caixinhas', caixinhaId, 'ledger', id),
+      stripUndefined({
+        memberId: input.memberId,
+        memberName: input.memberName,
+        memberEmail: normalizeEmail(input.memberEmail),
+        type: input.type,
+        referenceMonth: input.referenceMonth,
+        referenceYear: input.referenceYear,
+        quotaIndex: 0,
+        label: input.label.trim().slice(0, 140),
+        dueDate: input.dueDate,
+        expectedAmount: Number(input.expectedAmount.toFixed(2)),
+        paidAmount: Number(paid.toFixed(2)),
+        paidDate: input.paidDate || '',
+        status,
+        loanId: input.loanId || '',
+        raffleId: input.raffleId || '',
+        notes: (input.notes || '').slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `caixinhas/${caixinhaId}/ledger/${id}`);
+  }
+}
+
+export async function submitPaymentReceipt(
+  caixinhaId: string,
+  entry: LedgerEntry,
+  input: {
+    amount: number;
+    paymentDate: string;
+    paymentMethod: PaymentMethod;
+    imageDataUrl: string;
+    fileName: string;
+    notes?: string;
+  }
+): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Faça login para enviar comprovante.');
+  const receiptId = generateSafeId('rec');
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  batch.set(doc(db, 'caixinhas', caixinhaId, 'receipts', receiptId), {
+    memberId: entry.memberId,
+    memberName: entry.memberName,
+    memberEmail: normalizeEmail(entry.memberEmail),
+    uploadedByUid: uid,
+    ledgerEntryId: entry.id,
+    ledgerLabel: entry.label,
+    amount: Number(input.amount.toFixed(2)),
+    paymentDate: input.paymentDate,
+    paymentMethod: input.paymentMethod,
+    imageDataUrl: input.imageDataUrl,
+    fileName: input.fileName.slice(0, 120),
+    status: 'pending',
+    notes: (input.notes || '').trim().slice(0, 400),
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  batch.update(doc(db, 'caixinhas', caixinhaId, 'ledger', entry.id), {
+    status: 'in_review',
+    receiptId,
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+    return receiptId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinhaId}/receipts/${receiptId}`);
+  }
+}
+
+export async function fetchReceipts(
+  caixinhaId: string,
+  email: string,
+  isAdminView: boolean
+): Promise<Array<import('../types').Receipt>> {
+  const norm = normalizeEmail(email);
+  try {
+    const q = isAdminView
+      ? query(collection(db, 'caixinhas', caixinhaId, 'receipts'), limit(150))
+      : query(
+          collection(db, 'caixinhas', caixinhaId, 'receipts'),
+          where('memberEmail', '==', norm),
+          limit(60)
+        );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<import('../types').Receipt, 'id'>) }))
+      .sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `caixinhas/${caixinhaId}/receipts`);
+  }
+}
+
+export async function reviewReceipt(
+  caixinhaId: string,
+  receipt: import('../types').Receipt,
+  decision: 'approved' | 'rejected',
+  rejectionReason = ''
+): Promise<void> {
+  const uid = auth.currentUser?.uid || '';
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  batch.update(doc(db, 'caixinhas', caixinhaId, 'receipts', receipt.id), {
+    status: decision,
+    reviewedByUid: uid,
+    reviewedAt: new Date().toISOString(),
+    rejectionReason: decision === 'rejected' ? rejectionReason.trim().slice(0, 300) : '',
+    updatedAt: now,
+  });
+
+  const ledgerRef = doc(db, 'caixinhas', caixinhaId, 'ledger', receipt.ledgerEntryId);
+  if (decision === 'approved') {
+    batch.update(ledgerRef, {
+      status: 'paid',
+      paidAmount: receipt.amount,
+      paidDate: receipt.paymentDate,
+      rejectionReason: '',
+      updatedAt: now,
+    });
+  } else {
+    batch.update(ledgerRef, {
+      status: 'rejected',
+      rejectionReason: rejectionReason.trim().slice(0, 300),
+      updatedAt: now,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinhaId}/receipts/${receipt.id}`);
+  }
+}
+
+export async function createLoan(
+  caixinha: Caixinha,
+  member: Member,
+  input: {
+    borrowerType: 'member' | 'third_party';
+    thirdPartyName?: string;
+    thirdPartyPhone?: string;
+    principalAmount: number;
+    loanDate: string;
+    source?: Loan['source'];
+    notes?: string;
+  }
+): Promise<string> {
+  const loanId = generateSafeId('loan');
+  const calc = calculateFirstInterestDueDate(input.loanDate, caixinha.rules);
+  const interestAmount = Number(((input.principalAmount * caixinha.rules.loanInterestRate) / 100).toFixed(2));
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  batch.set(doc(db, 'caixinhas', caixinha.id, 'loans', loanId), {
+    memberId: member.id,
+    memberName: member.name,
+    memberEmail: normalizeEmail(member.email),
+    borrowerType: input.borrowerType,
+    thirdPartyName: input.borrowerType === 'third_party' ? (input.thirdPartyName || '').trim().slice(0, 120) : '',
+    thirdPartyPhone: input.borrowerType === 'third_party' ? (input.thirdPartyPhone || '').trim().slice(0, 30) : '',
+    principalAmount: Number(input.principalAmount.toFixed(2)),
+    remainingPrincipal: Number(input.principalAmount.toFixed(2)),
+    interestRate: caixinha.rules.loanInterestRate,
+    loanDate: input.loanDate,
+    firstInterestDueDate: calc.dueDate,
+    cutoffApplied: calc.cutoffApplied,
+    totalInterestPaid: 0,
+    status: 'active',
+    source: input.source || 'direct',
+    notes: (input.notes || '').trim().slice(0, 500),
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Já gera o 1º lançamento de juros com a data correta (regra dia 25/26!)
+  const entryId = generateSafeId('lint');
+  batch.set(doc(db, 'caixinhas', caixinha.id, 'ledger', entryId), {
+    memberId: member.id,
+    memberName: member.name,
+    memberEmail: normalizeEmail(member.email),
+    type: 'loan_interest',
+    referenceMonth: calc.targetMonth,
+    referenceYear: calc.targetYear,
+    quotaIndex: 0,
+    label: `Juros empréstimo ${MONTH_NAMES[calc.targetMonth - 1]}/${calc.targetYear}${
+      input.borrowerType === 'third_party' && input.thirdPartyName ? ` (${input.thirdPartyName})` : ''
+    }`,
+    dueDate: calc.dueDate,
+    expectedAmount: interestAmount,
+    paidAmount: 0,
+    status: 'pending',
+    loanId,
+    notes: `Empréstimo de ${input.principalAmount.toFixed(2)} em ${input.loanDate}`,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+    return loanId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/loans/${loanId}`);
+  }
+}
+
+export async function settleLoan(caixinhaId: string, loan: Loan, amountPaid: number): Promise<void> {
+  const remaining = Math.max(0, Number((loan.remainingPrincipal - amountPaid).toFixed(2)));
+  try {
+    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'loans', loan.id), {
+      remainingPrincipal: remaining,
+      status: remaining <= 0.01 ? 'settled' : 'active',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinhaId}/loans/${loan.id}`);
+  }
+}
+
+export async function createLoanSchedule(
+  caixinha: Caixinha,
+  member: Member,
+  input: { amount: number; targetMonth: number; targetYear: number; notes?: string }
+): Promise<string> {
+  const id = generateSafeId('sch');
+  const estimatedInterest = Number(((input.amount * caixinha.rules.loanInterestRate) / 100).toFixed(2));
+  const penaltyAmount = Number(((estimatedInterest * caixinha.rules.scheduleCancelPenaltyRate) / 100).toFixed(2));
+  try {
+    await setDoc(doc(db, 'caixinhas', caixinha.id, 'schedules', id), {
+      memberId: member.id,
+      memberName: member.name,
+      memberEmail: normalizeEmail(member.email),
+      amount: Number(input.amount.toFixed(2)),
+      targetMonth: input.targetMonth,
+      targetYear: input.targetYear,
+      estimatedInterest,
+      penaltyAmount,
+      status: 'scheduled',
+      notes: (input.notes || '').trim().slice(0, 400),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `caixinhas/${caixinha.id}/schedules/${id}`);
+  }
+}
+
+export async function cancelLoanSchedule(
+  caixinha: Caixinha,
+  schedule: LoanSchedule,
+  member: Member,
+  convertToLoan: boolean
+): Promise<void> {
+  try {
+    const status = convertToLoan ? 'cancelled_converted_penalty' : 'cancelled_paid_penalty';
+    await updateDoc(doc(db, 'caixinhas', caixinha.id, 'schedules', schedule.id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    if (convertToLoan) {
+      await createLoan(caixinha, member, {
+        borrowerType: 'member',
+        principalAmount: schedule.penaltyAmount,
+        loanDate: todayISO(),
+        source: 'from_penalty',
+        notes: `Multa por desistência do agendamento (${schedule.targetMonth}/${schedule.targetYear}) convertida em empréstimo.`,
+      });
+    } else {
+      await addCustomLedgerEntry(caixinha.id, {
+        memberId: member.id,
+        memberName: member.name,
+        memberEmail: member.email,
+        type: 'schedule_penalty',
+        referenceMonth: schedule.targetMonth,
+        referenceYear: schedule.targetYear,
+        label: `Multa desistência agendamento ${MONTH_NAMES[schedule.targetMonth - 1]}/${schedule.targetYear}`,
+        dueDate: buildIsoDate(schedule.targetYear, schedule.targetMonth, caixinha.rules.dueDay),
+        expectedAmount: schedule.penaltyAmount,
+        paidAmount: 0,
+        notes: 'Cláusula 6ª: 50% dos juros previstos.',
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinha.id}/schedules/${schedule.id}`);
+  }
+}
+
+export async function convertScheduleToLoan(
+  caixinha: Caixinha,
+  schedule: LoanSchedule,
+  member: Member
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'caixinhas', caixinha.id, 'schedules', schedule.id), {
+      status: 'converted_to_loan',
+      updatedAt: serverTimestamp(),
+    });
+    await createLoan(caixinha, member, {
+      borrowerType: 'member',
+      principalAmount: schedule.amount,
+      loanDate: todayISO(),
+      source: 'from_schedule',
+      notes: `Convertido do agendamento ${schedule.targetMonth}/${schedule.targetYear}.`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinha.id}/schedules/${schedule.id}`);
+  }
+}
+
+export async function createRaffle(
+  caixinha: Caixinha,
+  input: {
+    title: string;
+    kind: Raffle['kind'];
+    month: number;
+    year: number;
+    ticketAmount: number;
+    totalCollected: number;
+    prizeMode: Raffle['prizeMode'];
+    prizeConfigValue: number;
+    objectDescription?: string;
+    generateChargesForActive?: boolean;
+  },
+  activeMembers: Member[]
+): Promise<string> {
+  const id = generateSafeId('raf');
+  const totalPrizePool =
+    input.prizeMode === 'object'
+      ? 0
+      : input.prizeMode === 'percent'
+        ? Number(((input.totalCollected * input.prizeConfigValue) / 100).toFixed(2))
+        : Number(input.prizeConfigValue.toFixed(2));
+  const netToGeneralPool = Math.max(0, Number((input.totalCollected - totalPrizePool).toFixed(2)));
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  batch.set(doc(db, 'caixinhas', caixinha.id, 'raffles', id), {
+    title: input.title.trim().slice(0, 120),
+    kind: input.kind,
+    month: input.month,
+    year: input.year,
+    ticketAmount: Number(input.ticketAmount.toFixed(2)),
+    totalCollected: Number(input.totalCollected.toFixed(2)),
+    prizeMode: input.prizeMode,
+    prizeConfigValue: Number(input.prizeConfigValue.toFixed(2)),
+    totalPrizePool,
+    netToGeneralPool,
+    objectDescription: (input.objectDescription || '').trim().slice(0, 200),
+    winners: [],
+    status: 'open',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  if (input.generateChargesForActive && input.ticketAmount > 0) {
+    for (const m of activeMembers) {
+      if (m.quotas <= 0) continue;
+      const entryId = generateSafeId('rfchg');
+      batch.set(doc(db, 'caixinhas', caixinha.id, 'ledger', entryId), {
+        memberId: m.id,
+        memberName: m.name,
+        memberEmail: normalizeEmail(m.email),
+        type: 'raffle',
+        referenceMonth: input.month,
+        referenceYear: input.year,
+        quotaIndex: 0,
+        label: `${input.title} (${m.quotas} ${m.quotas === 1 ? 'cota' : 'cotas'})`,
+        dueDate: buildIsoDate(input.year, input.month, caixinha.rules.dueDay),
+        expectedAmount: Number((input.ticketAmount * m.quotas).toFixed(2)),
+        paidAmount: 0,
+        status: 'pending',
+        raffleId: id,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/raffles/${id}`);
+  }
+}
+
+export async function addRaffleWinner(
+  caixinhaId: string,
+  raffle: Raffle,
+  winner: RaffleWinner
+): Promise<void> {
+  const nextWinners = [...raffle.winners, winner];
+  const totalPrizes = nextWinners.reduce((s, w) => s + w.prizeAmount, 0);
+  const effectivePrizePool = Math.max(raffle.totalPrizePool, totalPrizes);
+  const netToGeneralPool = Math.max(0, Number((raffle.totalCollected - effectivePrizePool).toFixed(2)));
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  batch.update(doc(db, 'caixinhas', caixinhaId, 'raffles', raffle.id), {
+    winners: nextWinners,
+    totalPrizePool: Number(effectivePrizePool.toFixed(2)),
+    netToGeneralPool,
+    status: 'drawn',
+    updatedAt: now,
+  });
+
+  batch.update(doc(db, 'caixinhas', caixinhaId, 'members', winner.memberId), {
+    hasWonRaffle: true,
+    wonRaffleCount: increment(1),
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinhaId}/raffles/${raffle.id}`);
+  }
+}
