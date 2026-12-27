@@ -144,6 +144,21 @@ export async function deleteUserProfile(uid: string): Promise<void> {
   }
 }
 
+export async function setUserProfileDisabled(uid: string, disabled: boolean): Promise<string> {
+  const path = `users/${uid}`;
+  const disabledAt = disabled ? new Date().toISOString() : '';
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      disabled,
+      disabledAt,
+      updatedAt: serverTimestamp(),
+    });
+    return disabledAt;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function fetchAccessibleCaixinhas(
   email: string,
   isMasterUser: boolean
@@ -1580,3 +1595,189 @@ export async function importMembersFromCaixinha(
 
   return { imported, failed, lastError };
 }
+
+const CAIXINHA_SUBCOLLECTIONS = [
+  'receipts',
+  'ledger',
+  'loans',
+  'schedules',
+  'raffles',
+  'members',
+] as const;
+
+async function deleteCollectionInBatches(
+  colRef: ReturnType<typeof collection>,
+  batchSize = 300
+): Promise<number> {
+  let total = 0;
+  while (true) {
+    const snap = await getDocs(query(colRef, limit(batchSize)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    total += snap.size;
+    if (snap.size < batchSize) break;
+  }
+  return total;
+}
+
+async function deleteDocsByFieldInBatches(
+  colName: string,
+  field: string,
+  value: string,
+  batchSize = 300
+): Promise<number> {
+  let total = 0;
+  while (true) {
+    const snap = await getDocs(query(collection(db, colName), where(field, '==', value), limit(batchSize)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    total += snap.size;
+    if (snap.size < batchSize) break;
+  }
+  return total;
+}
+
+export async function deleteCaixinhaDeep(caixinhaId: string): Promise<number> {
+  let removed = 0;
+  try {
+    for (const sub of CAIXINHA_SUBCOLLECTIONS) {
+      removed += await deleteCollectionInBatches(collection(db, 'caixinhas', caixinhaId, sub));
+    }
+    removed += await deleteDocsByFieldInBatches('memberships', 'caixinhaId', caixinhaId);
+    await deleteDoc(doc(db, 'caixinhas', caixinhaId));
+    removed += 1;
+    try {
+      await deleteDoc(doc(db, 'caixinhaDirectory', caixinhaId));
+      removed += 1;
+    } catch {
+      // ignore if directory item does not exist
+    }
+    return removed;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `caixinhas/${caixinhaId}`);
+  }
+}
+
+export async function executeSystemReset(options: {
+  mode: 'full' | 'partial';
+  caixinhaIdsToDelete?: string[];
+  deleteAllReceipts?: boolean;
+  deleteAllJoinRequests?: boolean;
+  deleteNonMasterUsers?: boolean;
+  allCaixinhas?: Caixinha[];
+  masterUid: string;
+  onProgress?: (msg: string) => void;
+}): Promise<{ removedDocs: number }> {
+  let removedDocs = 0;
+  const allCxIds = (options.allCaixinhas || []).map((c) => c.id);
+  const progress = (msg: string) => options.onProgress?.(msg);
+
+  if (options.mode === 'full') {
+    // 1. Apaga todas as caixinhas e suas subcoleções
+    for (let i = 0; i < allCxIds.length; i++) {
+      const c = options.allCaixinhas![i];
+      progress(`Apagando caixinha ${i + 1}/${allCxIds.length}: ${c.name}...`);
+      removedDocs += await deleteCaixinhaDeep(c.id);
+    }
+
+    // 2. Limpa qualquer registro remanescente em memberships e caixinhaDirectory
+    progress('Limpando vínculos e catálogo de caixinhas...');
+    try {
+      removedDocs += await deleteCollectionInBatches(collection(db, 'memberships'));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'memberships');
+    }
+    try {
+      removedDocs += await deleteCollectionInBatches(collection(db, 'caixinhaDirectory'));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'caixinhaDirectory');
+    }
+
+    // 3. Apaga todos os pré-cadastros
+    progress('Apagando todos os pré-cadastros...');
+    try {
+      removedDocs += await deleteCollectionInBatches(collection(db, 'joinRequests'));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'joinRequests');
+    }
+
+    // 4. Apaga todos os perfis de usuários exceto o Master
+    progress('Apagando perfis de usuários (mantendo o Master)...');
+    try {
+      const uSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+      const toDelete = uSnap.docs.filter((d) => {
+        const data = d.data() as Partial<UserProfile>;
+        return d.id !== options.masterUid && normalizeEmail(data.email || '') !== MASTER_EMAIL;
+      });
+      for (let i = 0; i < toDelete.length; i += 300) {
+        const batch = writeBatch(db);
+        toDelete.slice(i, i + 300).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        removedDocs += Math.min(300, toDelete.length - i);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'users');
+    }
+
+    return { removedDocs };
+  }
+
+  // Modo parcial
+  const targetCxIds = options.caixinhaIdsToDelete || [];
+  const targetSet = new Set(targetCxIds);
+
+  if (options.deleteAllReceipts) {
+    const remainingIds = allCxIds.filter((id) => !targetSet.has(id));
+    for (let i = 0; i < remainingIds.length; i++) {
+      const cid = remainingIds[i];
+      progress(`Limpando comprovantes (${i + 1}/${remainingIds.length})...`);
+      try {
+        removedDocs += await deleteCollectionInBatches(collection(db, 'caixinhas', cid, 'receipts'));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `caixinhas/${cid}/receipts`);
+      }
+    }
+  }
+
+  for (let i = 0; i < targetCxIds.length; i++) {
+    const cid = targetCxIds[i];
+    const cName = options.allCaixinhas?.find((c) => c.id === cid)?.name || cid;
+    progress(`Excluindo caixinha ${i + 1}/${targetCxIds.length}: ${cName}...`);
+    removedDocs += await deleteCaixinhaDeep(cid);
+  }
+
+  if (options.deleteAllJoinRequests) {
+    progress('Excluindo pré-cadastros...');
+    try {
+      removedDocs += await deleteCollectionInBatches(collection(db, 'joinRequests'));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'joinRequests');
+    }
+  }
+
+  if (options.deleteNonMasterUsers) {
+    progress('Excluindo perfis de usuários (mantendo o Master)...');
+    try {
+      const uSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+      const toDelete = uSnap.docs.filter((d) => {
+        const data = d.data() as Partial<UserProfile>;
+        return d.id !== options.masterUid && normalizeEmail(data.email || '') !== MASTER_EMAIL;
+      });
+      for (let i = 0; i < toDelete.length; i += 300) {
+        const batch = writeBatch(db);
+        toDelete.slice(i, i + 300).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        removedDocs += Math.min(300, toDelete.length - i);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'users');
+    }
+  }
+
+  return { removedDocs };
+}
+

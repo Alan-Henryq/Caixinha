@@ -81,6 +81,7 @@ service cloud.firestore {
           'uid', 'displayName', 'email', 'phone', 'globalRole',
           'pix1Type', 'pix1Key', 'pix1Bank',
           'pix2Type', 'pix2Key', 'pix2Bank',
+          'disabled', 'disabledAt',
           'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
@@ -94,6 +95,8 @@ service cloud.firestore {
         (!('pix2Type' in data) || isValidPixType(data.pix2Type)) &&
         isOptionalString(data, 'pix2Key', 140) &&
         isOptionalString(data, 'pix2Bank', 80) &&
+        (!('disabled' in data) || data.disabled is bool) &&
+        isOptionalString(data, 'disabledAt', 40) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }

@@ -4,6 +4,7 @@ import {
   Banknote,
   Calculator,
   FileCheck2,
+  Home,
   Info,
   KeyRound,
   LayoutDashboard,
@@ -31,12 +32,14 @@ import {
   LoanSchedule,
   Member,
   MemberRole,
+  Membership,
   PixKeyType,
   Raffle,
   Receipt,
   UserProfile,
 } from './types';
 import { auth, MASTER_EMAIL, parseFirestoreErrorMessage, testConnection } from './lib/firebase';
+import { formatCaixinhaLabel, getCaixinhaCode } from './lib/finance';
 import {
   addCustomLedgerEntry,
   addMemberToCaixinha,
@@ -49,11 +52,12 @@ import {
   createLoan,
   createLoanSchedule,
   createRaffle,
-  deleteCaixinhaDoc,
+  deleteCaixinhaDeep,
   deleteJoinRequest,
   deleteMemberDoc,
   deleteUserProfile,
   ensureUserProfile,
+  executeSystemReset,
   fetchAccessibleCaixinhas,
   fetchActiveCaixinhaDirectory,
   fetchAllJoinRequestsForMaster,
@@ -68,6 +72,7 @@ import {
   reassignJoinRequestCaixinha,
   rejectJoinRequest,
   reviewReceipt,
+  setUserProfileDisabled,
   settleLoan,
   submitPaymentReceipt,
   updateCaixinha,
@@ -80,6 +85,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { LoginView } from './components/LoginView';
 import { CreateCaixinhaModal } from './components/CreateCaixinhaModal';
+import { HomeView } from './components/HomeView';
 import { DashboardView } from './components/DashboardView';
 import { MembersView } from './components/MembersView';
 import {
@@ -91,6 +97,7 @@ import { LoansView } from './components/LoansView';
 import { RafflesView } from './components/RafflesView';
 import { ClosingView } from './components/ClosingView';
 import { MasterAdminsView, SettingsView } from './components/SettingsAndMasterView';
+import { ResetRequest, SystemResetPanel } from './components/SystemResetPanel';
 import { MyProfileView } from './components/MyProfileView';
 import { PreRegisterView } from './components/PreRegisterView';
 import { AboutView } from './components/AboutView';
@@ -123,12 +130,13 @@ function MainApp() {
   const [raffles, setRaffles] = useState<Raffle[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [allMemberships, setAllMemberships] = useState<Membership[]>([]);
   const [caixinhaDirectory, setCaixinhaDirectory] = useState<CaixinhaDirectoryItem[]>([]);
   const [myJoinRequests, setMyJoinRequests] = useState<JoinRequest[]>([]);
   const [activeJoinRequests, setActiveJoinRequests] = useState<JoinRequest[]>([]);
   const [allJoinRequests, setAllJoinRequests] = useState<JoinRequest[]>([]);
 
-  const [section, setSection] = useState<AppSection>('dashboard');
+  const [section, setSection] = useState<AppSection>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [uploadEntry, setUploadEntry] = useState<LedgerEntry | null>(null);
@@ -232,6 +240,7 @@ function MainApp() {
           fetchMyJoinRequests(firebaseUser.uid).catch(() => [] as JoinRequest[]),
         ]);
         setCaixinhas(res.caixinhas);
+        setAllMemberships(res.memberships);
         setCaixinhaDirectory(dir);
         setMyJoinRequests(myReqs);
         if (selectId && res.caixinhas.some((c) => c.id === selectId)) {
@@ -259,10 +268,10 @@ function MainApp() {
   );
 
   useEffect(() => {
-    if (firebaseUser && emailVerified && profile) {
+    if (firebaseUser && emailVerified && profile && (!profile.disabled || isMaster)) {
       refreshCaixinhas();
     }
-  }, [firebaseUser, emailVerified, profile, refreshCaixinhas]);
+  }, [firebaseUser, emailVerified, profile, isMaster, refreshCaixinhas]);
 
   const refreshActiveData = useCallback(async () => {
     if (!activeCaixinha || !userEmail) {
@@ -415,6 +424,58 @@ function MainApp() {
     [allJoinRequests]
   );
 
+  const handleExecuteReset = useCallback(
+    async (request: ResetRequest, onProgress: (msg: string) => void) => {
+      if (!firebaseUser || !isMaster) return;
+      try {
+        const res = await executeSystemReset({
+          ...request,
+          allCaixinhas: caixinhas,
+          masterUid: firebaseUser.uid,
+          onProgress,
+        });
+        if (request.mode === 'full') {
+          setCaixinhas([]);
+          setActiveCaixinhaId('');
+          setAllMemberships([]);
+          setAllJoinRequests([]);
+          setActiveJoinRequests([]);
+          setAllUsers((prev) =>
+            prev.filter((u) => u.uid === firebaseUser.uid || u.email.toLowerCase() === MASTER_EMAIL)
+          );
+          setMembers([]);
+          setLedger([]);
+          setLoans([]);
+          setSchedules([]);
+          setRaffles([]);
+          setReceipts([]);
+          setSection('home');
+          notify(`Sistema resetado com sucesso (${res.removedDocs} registros removidos).`);
+        } else {
+          notify(`Limpeza concluída (${res.removedDocs} registros removidos).`);
+        }
+        await refreshCaixinhas();
+        if (request.mode === 'partial') {
+          const deletedActive = request.caixinhaIdsToDelete?.includes(activeCaixinhaId);
+          if (deletedActive) {
+            setMembers([]);
+            setLedger([]);
+            setLoans([]);
+            setSchedules([]);
+            setRaffles([]);
+            setReceipts([]);
+            setSection('home');
+          } else {
+            await refreshActiveData();
+          }
+        }
+      } catch (err) {
+        notify(parseFirestoreErrorMessage(err), 'error');
+      }
+    },
+    [firebaseUser, isMaster, caixinhas, activeCaixinhaId, notify, refreshCaixinhas, refreshActiveData]
+  );
+
   const navItems: Array<{
     id: AppSection;
     label: string;
@@ -422,6 +483,7 @@ function MainApp() {
     badge?: number;
   }> = useMemo(() => {
     const list: Array<{ id: AppSection; label: string; icon: React.ReactNode; badge?: number }> = [
+      { id: 'home', label: 'Início', icon: <Home className="w-4 h-4" /> },
       { id: 'dashboard', label: 'Painel', icon: <LayoutDashboard className="w-4 h-4" /> },
     ];
     if (isAdminOfActive) {
@@ -448,7 +510,7 @@ function MainApp() {
     if (isMaster) {
       list.push({
         id: 'master_admins',
-        label: 'Admins e acessos',
+        label: 'Gestão de usuários',
         icon: <ShieldCheck className="w-4 h-4" />,
         badge: pendingAllJoinCount > 0 ? pendingAllJoinCount : undefined,
       });
@@ -499,20 +561,52 @@ function MainApp() {
     );
   }
 
+  if (profile.disabled && !isMaster) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              Acesso desativado
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              Sua conta ({profile.email}) foi desativada pelo administrador do sistema. Seu histórico em caixinhas anteriores continua preservado. Para reativar o acesso, entre em contato com a administração.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => signOut(auth)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            Sair da conta
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const roleLabel = isMaster ? 'Master' : isAdminOfActive ? 'Administrador' : 'Participante';
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
       {/* Sidebar desktop */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0 sticky top-0 h-screen">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setSection('home')}
+          className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+        >
           <div className="w-8 h-8 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
             <Wallet className="w-4 h-4" />
           </div>
           <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
             Caixinha Fácil
           </span>
-        </div>
+        </button>
 
         {/* Seletor de caixinha */}
         <div className="p-4 border-b border-slate-100 dark:border-slate-800 space-y-2">
@@ -530,7 +624,7 @@ function MainApp() {
             >
               {caixinhas.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.year})
+                  {formatCaixinhaLabel(c.name, c.year, c.id)}
                 </option>
               ))}
             </select>
@@ -633,7 +727,7 @@ function MainApp() {
                 >
                   {caixinhas.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({c.year})
+                      {formatCaixinhaLabel(c.name, c.year, c.id)}
                     </option>
                   ))}
                 </select>
@@ -711,14 +805,20 @@ function MainApp() {
             </button>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
-                {activeCaixinha ? activeCaixinha.name : 'Caixinha Fácil'}
+                {section === 'home'
+                  ? 'Caixinha Fácil'
+                  : activeCaixinha
+                    ? activeCaixinha.name
+                    : 'Caixinha Fácil'}
               </h1>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {activeCaixinha
-                  ? `Ciclo ${activeCaixinha.year} · ${
-                      activeCaixinha.status === 'active' ? 'Ativo' : 'Encerrado'
-                    } · ${roleLabel}`
-                  : roleLabel}
+                {section === 'home'
+                  ? `Tela inicial · ${isMaster ? 'Master' : roleLabel}`
+                  : activeCaixinha
+                    ? `Ciclo ${activeCaixinha.year} · ${getCaixinhaCode(activeCaixinha.id)} · ${
+                        activeCaixinha.status === 'active' ? 'Ativo' : 'Encerrado'
+                      } · ${roleLabel}`
+                    : roleLabel}
               </div>
             </div>
           </div>
@@ -738,7 +838,24 @@ function MainApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto">
-          {!activeCaixinha ? (
+          {section === 'home' ? (
+            <HomeView
+              profile={profile}
+              isMaster={isMaster}
+              userEmail={userEmail}
+              userUid={firebaseUser.uid}
+              caixinhas={caixinhas}
+              activeCaixinhaId={activeCaixinha?.id || ''}
+              allJoinRequests={allJoinRequests}
+              myJoinRequests={myJoinRequests}
+              onSelectCaixinha={(id) => {
+                setActiveCaixinhaId(id);
+                setSection('dashboard');
+              }}
+              onCreateCaixinha={() => setCreateModalOpen(true)}
+              onNavigate={setSection}
+            />
+          ) : !activeCaixinha ? (
             section === 'my_profile' ? (
               <MyProfileView
                 profile={profile}
@@ -786,6 +903,26 @@ function MainApp() {
                 }}
                 onUpdateOwn={handleEditJoinRequest}
               />
+            ) : section === 'master_admins' && isMaster ? (
+              <div className="space-y-6 max-w-4xl">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                    Gestão de usuários e reset
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Nenhuma caixinha cadastrada no momento. Você ainda pode limpar pré-cadastros ou perfis de usuários remanescentes abaixo.
+                  </p>
+                </div>
+                <SystemResetPanel
+                  allCaixinhas={caixinhas}
+                  userCountWithoutMaster={
+                    allUsers.filter((u) => u.email.toLowerCase() !== MASTER_EMAIL.toLowerCase()).length
+                  }
+                  joinRequestCount={allJoinRequests.length}
+                  masterEmail={MASTER_EMAIL}
+                  onExecuteReset={handleExecuteReset}
+                />
+              </div>
             ) : (
               <div className="max-w-xl mx-auto mt-10 p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center">
                 <div className="w-12 h-12 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto mb-4">
@@ -1115,10 +1252,10 @@ function MainApp() {
                   }}
                   onDeleteCaixinha={async () => {
                     try {
-                      await deleteCaixinhaDoc(activeCaixinha.id);
+                      await deleteCaixinhaDeep(activeCaixinha.id);
                       notify('Caixinha excluída.');
                       await refreshCaixinhas();
-                      setSection('dashboard');
+                      setSection('home');
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
@@ -1132,7 +1269,9 @@ function MainApp() {
                   allCaixinhas={caixinhas}
                   masterEmail={MASTER_EMAIL}
                   allUsers={allUsers}
+                  allMemberships={allMemberships}
                   allJoinRequests={allJoinRequests}
+                  onNotify={(msg) => notify(msg)}
                   onEditJoinRequest={handleEditJoinRequest}
                   onApproveJoinRequest={handleApproveJoinRequest}
                   onRejectJoinRequest={handleRejectJoinRequest}
@@ -1156,6 +1295,56 @@ function MainApp() {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
                   }}
+                  onUpdateUserProfile={async (user, updates, linkToCaixinha) => {
+                    try {
+                      await updateUserProfile(user.uid, updates);
+                      setAllUsers((prev) =>
+                        prev.map((u) => (u.uid === user.uid ? { ...u, ...updates } : u))
+                      );
+                      if (linkToCaixinha) {
+                        await addMemberToCaixinha(linkToCaixinha.caixinha, {
+                          name: updates.displayName,
+                          email: user.email,
+                          phone: updates.phone,
+                          role: linkToCaixinha.role,
+                          quotas: linkToCaixinha.quotas,
+                          pix1Type: updates.pix1Type,
+                          pix1Key: updates.pix1Key,
+                          pix1Bank: updates.pix1Bank,
+                          pix2Type: updates.pix2Type,
+                          pix2Key: updates.pix2Key,
+                          pix2Bank: updates.pix2Bank,
+                          generateSchedule: linkToCaixinha.generateSchedule,
+                        });
+                        await refreshCaixinhas(activeCaixinha.id);
+                        if (linkToCaixinha.caixinha.id === activeCaixinha.id) {
+                          await refreshActiveData();
+                        }
+                        notify(
+                          `${updates.displayName} atualizado e vinculado a "${linkToCaixinha.caixinha.name} (${linkToCaixinha.caixinha.year})".`
+                        );
+                      } else {
+                        notify(`Cadastro base de ${user.displayName || user.email} atualizado.`);
+                      }
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onToggleUserDisabled={async (user, disabled) => {
+                    try {
+                      const disabledAt = await setUserProfileDisabled(user.uid, disabled);
+                      setAllUsers((prev) =>
+                        prev.map((u) => (u.uid === user.uid ? { ...u, disabled, disabledAt } : u))
+                      );
+                      notify(
+                        disabled
+                          ? `Acesso de ${user.email} desativado.`
+                          : `Acesso de ${user.email} reativado.`
+                      );
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
                   onDeleteUserProfile={async (user) => {
                     try {
                       await deleteUserProfile(user.uid);
@@ -1165,6 +1354,7 @@ function MainApp() {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
                   }}
+                  onExecuteReset={handleExecuteReset}
                 />
               )}
 

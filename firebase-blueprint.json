@@ -16,6 +16,8 @@
         "pix2Type": { "type": "string", "enum": ["", "cpf", "email", "phone", "random"] },
         "pix2Key": { "type": "string", "maxLength": 140 },
         "pix2Bank": { "type": "string", "maxLength": 80 },
+        "disabled": { "type": "boolean" },
+        "disabledAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

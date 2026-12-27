@@ -6,7 +6,7 @@ import {
   PixKeyType,
   UserProfile,
 } from '../types';
-import { PIX_TYPE_LABELS } from '../lib/finance';
+import { formatCaixinhaLabel, PIX_TYPE_LABELS } from '../lib/finance';
 import { Modal } from './Modal';
 
 export function PreRegisterView({
@@ -197,7 +197,7 @@ export function PreRegisterView({
                   <div className="text-sm font-semibold text-slate-900 dark:text-white">
                     {r.caixinhaId === 'unassigned'
                       ? 'Aguardando vinculação pelo Master'
-                      : `${r.caixinhaName}${r.caixinhaYear ? ` (${r.caixinhaYear})` : ''}`}
+                      : formatCaixinhaLabel(r.caixinhaName, r.caixinhaYear, r.caixinhaId)}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {r.name} · {r.requestedQuotas} {r.requestedQuotas === 1 ? 'cota' : 'cotas'}
@@ -302,7 +302,7 @@ export function PreRegisterView({
                 >
                   {directory.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name} ({c.year})
+                      {formatCaixinhaLabel(c.name, c.year, c.id)}
                     </option>
                   ))}
                   <option value="unassigned">Não sei / deixar para o Master definir</option>

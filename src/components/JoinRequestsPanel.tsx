@@ -14,7 +14,7 @@ import {
   MemberRole,
   PixKeyType,
 } from '../types';
-import { PIX_TYPE_LABELS } from '../lib/finance';
+import { formatCaixinhaLabel, PIX_TYPE_LABELS } from '../lib/finance';
 import { ConfirmModal, Modal } from './Modal';
 
 export function JoinRequestsPanel({
@@ -308,7 +308,7 @@ export function JoinRequestsPanel({
                         · Caixinha:{' '}
                         {r.caixinhaId === 'unassigned'
                           ? 'Não definida'
-                          : `${r.caixinhaName}${r.caixinhaYear ? ` (${r.caixinhaYear})` : ''}`}
+                          : formatCaixinhaLabel(r.caixinhaName, r.caixinhaYear, r.caixinhaId)}
                       </span>
                     )}
                   </div>
@@ -670,7 +670,7 @@ export function JoinRequestsPanel({
             >
               {(allCaixinhas || []).map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.year}) {c.status === 'active' ? '' : '— encerrada'}
+                  {formatCaixinhaLabel(c.name, c.year, c.id)} {c.status === 'active' ? '' : '— encerrada'}
                 </option>
               ))}
             </select>

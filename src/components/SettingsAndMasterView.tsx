@@ -6,13 +6,16 @@ import {
   CaixinhaRules,
   JoinRequest,
   MemberRole,
+  Membership,
   OfficialPix,
   PixKeyType,
   UserProfile,
 } from '../types';
-import { buildIsoDate, MONTH_SHORT } from '../lib/finance';
+import { buildIsoDate, formatCaixinhaLabel, MONTH_SHORT } from '../lib/finance';
 import { ConfirmModal } from './Modal';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
+import { UserManagementPanel } from './UserManagementPanel';
+import { ResetRequest, SystemResetPanel } from './SystemResetPanel';
 
 export function SettingsView({
   caixinha,
@@ -513,24 +516,55 @@ export function MasterAdminsView({
   allCaixinhas,
   masterEmail,
   allUsers,
+  allMemberships,
   allJoinRequests,
   onSavePermissions,
   onUpdateAdminEmails,
+  onUpdateUserProfile,
+  onToggleUserDisabled,
   onDeleteUserProfile,
+  onExecuteReset,
   onEditJoinRequest,
   onApproveJoinRequest,
   onRejectJoinRequest,
   onReassignJoinRequest,
   onDeleteJoinRequest,
+  onNotify,
 }: {
   caixinha: Caixinha;
   allCaixinhas: Caixinha[];
   masterEmail: string;
   allUsers: UserProfile[];
+  allMemberships: Membership[];
   allJoinRequests: JoinRequest[];
   onSavePermissions: (perms: AdminPermissions) => Promise<void>;
   onUpdateAdminEmails: (emails: string[]) => Promise<void>;
-  onDeleteUserProfile?: (user: UserProfile) => Promise<void>;
+  onUpdateUserProfile: (
+    user: UserProfile,
+    updates: {
+      displayName: string;
+      phone: string;
+      pix1Type: PixKeyType;
+      pix1Key: string;
+      pix1Bank: string;
+      pix2Type: PixKeyType;
+      pix2Key: string;
+      pix2Bank: string;
+    },
+    linkToCaixinha?: {
+      caixinha: Caixinha;
+      quotas: number;
+      role: MemberRole;
+      generateSchedule: boolean;
+    }
+  ) => Promise<void>;
+  onToggleUserDisabled: (user: UserProfile, disabled: boolean) => Promise<void>;
+  onDeleteUserProfile: (user: UserProfile) => Promise<void>;
+  onExecuteReset: (
+    request: ResetRequest,
+    onProgress: (msg: string) => void
+  ) => Promise<void>;
+  onNotify: (msg: string) => void;
   onEditJoinRequest: (
     requestId: string,
     updates: {
@@ -574,8 +608,6 @@ export function MasterAdminsView({
   const [perms, setPerms] = useState<AdminPermissions>(caixinha.adminPermissions);
   const [newEmail, setNewEmail] = useState('');
   const [saving, setSaving] = useState(false);
-  const [removingUser, setRemovingUser] = useState<UserProfile | null>(null);
-  const [deletingUser, setDeletingUser] = useState(false);
 
   useEffect(() => {
     setPerms(caixinha.adminPermissions);
@@ -596,13 +628,13 @@ export function MasterAdminsView({
   }
 
   return (
-    <div className="space-y-6 max-w-4xl">
+    <div className="space-y-6 max-w-5xl">
       <div>
         <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-          Administradores e permissões (Master)
+          Gestão de usuários e acessos
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Somente o Master define quem é Administrador de “{caixinha.name}” e exatamente o que eles podem configurar.
+          Exclusivo do Master: gerencie todos os usuários do sistema, os pré-cadastros e quem é Administrador de “{formatCaixinhaLabel(caixinha.name, caixinha.year, caixinha.id)}”.
         </p>
       </div>
 
@@ -653,43 +685,25 @@ export function MasterAdminsView({
           ))}
         </div>
 
-        {allUsers.filter((u) => !caixinha.adminEmails.includes(u.email)).length > 0 && (
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-              Usuários que já acessaram o app (clique no nome para liberar como administrador, ou na lixeira para remover da lista):
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {allUsers
-                .filter((u) => !caixinha.adminEmails.includes(u.email))
-                .map((u) => (
-                  <div
-                    key={u.uid}
-                    className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onUpdateAdminEmails([...caixinha.adminEmails, u.email])}
-                      className="px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 hover:text-teal-700 dark:hover:text-teal-400 transition-colors cursor-pointer"
-                    >
-                      + {u.displayName} ({u.email})
-                    </button>
-                    {onDeleteUserProfile && u.email !== masterEmail && (
-                      <button
-                        type="button"
-                        onClick={() => setRemovingUser(u)}
-                        title={`Remover ${u.email} da lista`}
-                        aria-label={`Remover ${u.email} da lista`}
-                        className="px-2 py-1 border-l border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-            </div>
-          </div>
-        )}
       </section>
+
+      {/* Todos os usuários do sistema */}
+      <UserManagementPanel
+        activeCaixinha={caixinha}
+        allCaixinhas={allCaixinhas}
+        allUsers={allUsers}
+        allMemberships={allMemberships}
+        masterEmail={masterEmail}
+        onUpdateUserProfile={onUpdateUserProfile}
+        onToggleUserDisabled={onToggleUserDisabled}
+        onDeleteUserProfile={onDeleteUserProfile}
+        onPromoteAdmin={async (em) => {
+          if (!caixinha.adminEmails.includes(em)) {
+            await onUpdateAdminEmails([...caixinha.adminEmails, em]);
+          }
+        }}
+        onNotify={onNotify}
+      />
 
       {/* Todos os pré-cadastros (correção de caixinha exclusiva do Master) */}
       <JoinRequestsPanel
@@ -759,24 +773,15 @@ export function MasterAdminsView({
         </div>
       </section>
 
-      <ConfirmModal
-        open={Boolean(removingUser)}
-        title="Remover usuário da lista"
-        message={`Deseja remover o perfil de "${removingUser?.displayName}" (${removingUser?.email}) da lista do sistema? Isso não apaga participações em caixinhas nem o login no Firebase Authentication (se essa pessoa entrar novamente, o perfil será recriado).`}
-        confirmLabel="Remover da lista"
-        danger
-        loading={deletingUser}
-        onClose={() => !deletingUser && setRemovingUser(null)}
-        onConfirm={async () => {
-          if (!removingUser || !onDeleteUserProfile) return;
-          setDeletingUser(true);
-          try {
-            await onDeleteUserProfile(removingUser);
-            setRemovingUser(null);
-          } finally {
-            setDeletingUser(false);
-          }
-        }}
+      {/* Zona de perigo: reset parcial ou total do sistema */}
+      <SystemResetPanel
+        allCaixinhas={allCaixinhas}
+        userCountWithoutMaster={
+          allUsers.filter((u) => u.email.toLowerCase() !== masterEmail.toLowerCase()).length
+        }
+        joinRequestCount={allJoinRequests.length}
+        masterEmail={masterEmail}
+        onExecuteReset={onExecuteReset}
       />
     </div>
   );

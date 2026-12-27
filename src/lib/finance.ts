@@ -67,6 +67,22 @@ export function generateSafeId(prefix = 'doc'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+export function getCaixinhaCode(caixinhaId?: string): string {
+  if (!caixinhaId || caixinhaId === 'unassigned') return '';
+  const clean = caixinhaId.trim();
+  const parts = clean.split('_').filter(Boolean);
+  const raw = parts.length >= 2 ? parts[parts.length - 1] : clean;
+  const alnum = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (!alnum) return '';
+  return `#${alnum.slice(0, 4)}`;
+}
+
+export function formatCaixinhaLabel(name: string, year?: number, caixinhaId?: string): string {
+  const code = getCaixinhaCode(caixinhaId);
+  const yearPart = year ? ` (${year})` : '';
+  return `${name}${yearPart}${code ? ` · ${code}` : ''}`;
+}
+
 export function todayISO(): string {
   const d = new Date();
   const y = d.getFullYear();

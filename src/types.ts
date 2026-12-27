@@ -41,6 +41,8 @@ export interface UserProfile {
   pix2Type?: PixKeyType;
   pix2Key?: string;
   pix2Bank?: string;
+  disabled?: boolean;
+  disabledAt?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -335,6 +337,7 @@ export function buildDefaultRules(year: number): CaixinhaRules {
 }
 
 export type AppSection =
+  | 'home'
   | 'dashboard'
   | 'members'
   | 'ledger'

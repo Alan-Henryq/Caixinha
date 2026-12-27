@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownToLine, Check, Loader2, Search, Users } from 'lucide-react';
 import { Caixinha, Member } from '../types';
 import { fetchMembersForCaixinha } from '../lib/db';
-import { normalizeEmail } from '../lib/finance';
+import { formatCaixinhaLabel, normalizeEmail } from '../lib/finance';
 import { parseFirestoreErrorMessage } from '../lib/firebase';
 import { Modal } from './Modal';
 
@@ -187,7 +187,7 @@ export function ImportMembersModal({
       open={open}
       onClose={submitting ? () => {} : onClose}
       title="Importar participantes de outra caixinha"
-      subtitle={`Reaproveite nome, e-mail, telefone e chaves PIX em ${targetCaixinha.name} (${targetCaixinha.year}).`}
+      subtitle={`Reaproveite nome, e-mail, telefone e chaves PIX em ${formatCaixinhaLabel(targetCaixinha.name, targetCaixinha.year, targetCaixinha.id)}.`}
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4">
@@ -204,7 +204,7 @@ export function ImportMembersModal({
           >
             {sourceCaixinhas.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name} ({c.year}) · {CAIXINHA_STATUS_LABEL[c.status]}
+                {formatCaixinhaLabel(c.name, c.year, c.id)} · {CAIXINHA_STATUS_LABEL[c.status]}
               </option>
             ))}
           </select>
@@ -363,7 +363,7 @@ export function ImportMembersModal({
         <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
           A caixinha de origem não é alterada. Todos entram como <strong>Participante</strong> com
           histórico financeiro e sorteios zerados; se precisar promover alguém a administrador, o
-          Master pode fazer isso em <strong>Admins e acessos</strong>.
+          Master pode fazer isso em <strong>Gestão de usuários</strong>.
         </p>
 
         {/* Ações */}
