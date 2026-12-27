@@ -135,6 +135,15 @@ export async function fetchAllUsersForMaster(): Promise<UserProfile[]> {
   }
 }
 
+export async function deleteUserProfile(uid: string): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function fetchAccessibleCaixinhas(
   email: string,
   isMasterUser: boolean

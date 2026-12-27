@@ -52,6 +52,7 @@ import {
   deleteCaixinhaDoc,
   deleteJoinRequest,
   deleteMemberDoc,
+  deleteUserProfile,
   ensureUserProfile,
   fetchAccessibleCaixinhas,
   fetchActiveCaixinhaDirectory,
@@ -1151,6 +1152,15 @@ function MainApp() {
                       await updateCaixinha(activeCaixinha.id, { adminEmails });
                       notify('Lista de administradores atualizada.');
                       await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onDeleteUserProfile={async (user) => {
+                    try {
+                      await deleteUserProfile(user.uid);
+                      setAllUsers((prev) => prev.filter((u) => u.uid !== user.uid));
+                      notify(`Perfil de ${user.email} removido da lista.`);
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }

@@ -516,6 +516,7 @@ export function MasterAdminsView({
   allJoinRequests,
   onSavePermissions,
   onUpdateAdminEmails,
+  onDeleteUserProfile,
   onEditJoinRequest,
   onApproveJoinRequest,
   onRejectJoinRequest,
@@ -529,6 +530,7 @@ export function MasterAdminsView({
   allJoinRequests: JoinRequest[];
   onSavePermissions: (perms: AdminPermissions) => Promise<void>;
   onUpdateAdminEmails: (emails: string[]) => Promise<void>;
+  onDeleteUserProfile?: (user: UserProfile) => Promise<void>;
   onEditJoinRequest: (
     requestId: string,
     updates: {
@@ -572,6 +574,8 @@ export function MasterAdminsView({
   const [perms, setPerms] = useState<AdminPermissions>(caixinha.adminPermissions);
   const [newEmail, setNewEmail] = useState('');
   const [saving, setSaving] = useState(false);
+  const [removingUser, setRemovingUser] = useState<UserProfile | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   useEffect(() => {
     setPerms(caixinha.adminPermissions);
@@ -649,23 +653,38 @@ export function MasterAdminsView({
           ))}
         </div>
 
-        {allUsers.length > 0 && (
+        {allUsers.filter((u) => !caixinha.adminEmails.includes(u.email)).length > 0 && (
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-              Usuários que já acessaram o app (clique para liberar como administrador):
+              Usuários que já acessaram o app (clique no nome para liberar como administrador, ou na lixeira para remover da lista):
             </p>
             <div className="flex flex-wrap gap-2">
               {allUsers
                 .filter((u) => !caixinha.adminEmails.includes(u.email))
                 .map((u) => (
-                  <button
+                  <div
                     key={u.uid}
-                    type="button"
-                    onClick={() => onUpdateAdminEmails([...caixinha.adminEmails, u.email])}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-teal-600 cursor-pointer"
+                    className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden"
                   >
-                    + {u.displayName} ({u.email})
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateAdminEmails([...caixinha.adminEmails, u.email])}
+                      className="px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 hover:text-teal-700 dark:hover:text-teal-400 transition-colors cursor-pointer"
+                    >
+                      + {u.displayName} ({u.email})
+                    </button>
+                    {onDeleteUserProfile && u.email !== masterEmail && (
+                      <button
+                        type="button"
+                        onClick={() => setRemovingUser(u)}
+                        title={`Remover ${u.email} da lista`}
+                        aria-label={`Remover ${u.email} da lista`}
+                        className="px-2 py-1 border-l border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 ))}
             </div>
           </div>
@@ -739,6 +758,26 @@ export function MasterAdminsView({
           </button>
         </div>
       </section>
+
+      <ConfirmModal
+        open={Boolean(removingUser)}
+        title="Remover usuário da lista"
+        message={`Deseja remover o perfil de "${removingUser?.displayName}" (${removingUser?.email}) da lista do sistema? Isso não apaga participações em caixinhas nem o login no Firebase Authentication (se essa pessoa entrar novamente, o perfil será recriado).`}
+        confirmLabel="Remover da lista"
+        danger
+        loading={deletingUser}
+        onClose={() => !deletingUser && setRemovingUser(null)}
+        onConfirm={async () => {
+          if (!removingUser || !onDeleteUserProfile) return;
+          setDeletingUser(true);
+          try {
+            await onDeleteUserProfile(removingUser);
+            setRemovingUser(null);
+          } finally {
+            setDeletingUser(false);
+          }
+        }}
+      />
     </div>
   );
 }
