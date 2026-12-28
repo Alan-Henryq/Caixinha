@@ -139,6 +139,12 @@ export interface CaixinhaRules {
   raffleAmount: number;
 }
 
+export interface CaixinhaNotice {
+  text: string;
+  updatedAt: string;
+  updatedByName: string;
+}
+
 export interface Caixinha {
   id: string;
   name: string;
@@ -150,6 +156,7 @@ export interface Caixinha {
   adminPermissions: AdminPermissions;
   rules: CaixinhaRules;
   officialPix: OfficialPix;
+  notice?: CaixinhaNotice;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

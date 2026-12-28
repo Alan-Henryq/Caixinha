@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Pencil, Plus, UserCheck, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Link2, Pencil, Plus, UserCheck, XCircle } from 'lucide-react';
 import {
   CaixinhaDirectoryItem,
   JoinRequest,
@@ -7,18 +7,31 @@ import {
   UserProfile,
 } from '../types';
 import { formatCaixinhaLabel, PIX_TYPE_LABELS } from '../lib/finance';
+import {
+  formatPersonName,
+  formatPhoneBR,
+  formatPixKey,
+  getPixPlaceholder,
+  normalizePersonName,
+  validatePhoneField,
+  validatePixKey,
+} from '../lib/formatters';
 import { Modal } from './Modal';
 
 export function PreRegisterView({
   profile,
   directory,
   myRequests,
+  invitedCaixinhaId,
+  onClearInvite,
   onSubmit,
   onUpdateOwn,
 }: {
   profile: UserProfile;
   directory: CaixinhaDirectoryItem[];
   myRequests: JoinRequest[];
+  invitedCaixinhaId?: string;
+  onClearInvite?: () => void;
   onSubmit: (input: {
     name: string;
     phone: string;
@@ -51,17 +64,22 @@ export function PreRegisterView({
   ) => Promise<void>;
 }) {
   const [selectedCaixinhaId, setSelectedCaixinhaId] = useState<string>('');
-  const [name, setName] = useState(profile.displayName || '');
-  const [phone, setPhone] = useState(profile.phone || '');
+  const [name, setName] = useState(formatPersonName(profile.displayName || ''));
+  const [phone, setPhone] = useState(formatPhoneBR(profile.phone || ''));
   const [requestedQuotas, setRequestedQuotas] = useState(1);
   const [pix1Type, setPix1Type] = useState<PixKeyType>(profile.pix1Type || 'cpf');
-  const [pix1Key, setPix1Key] = useState(profile.pix1Key || '');
+  const [pix1Key, setPix1Key] = useState(
+    formatPixKey(profile.pix1Key || '', profile.pix1Type || 'cpf')
+  );
   const [pix1Bank, setPix1Bank] = useState(profile.pix1Bank || '');
   const [pix2Type, setPix2Type] = useState<PixKeyType>(profile.pix2Type || '');
-  const [pix2Key, setPix2Key] = useState(profile.pix2Key || '');
+  const [pix2Key, setPix2Key] = useState(
+    profile.pix2Type ? formatPixKey(profile.pix2Key || '', profile.pix2Type) : profile.pix2Key || ''
+  );
   const [pix2Bank, setPix2Bank] = useState(profile.pix2Bank || '');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
   const [showNewForm, setShowNewForm] = useState(myRequests.length === 0);
 
   // Modal editar pré-cadastro pendente (sem alterar caixinha)
@@ -77,12 +95,20 @@ export function PreRegisterView({
   const [edPix2Bank, setEdPix2Bank] = useState('');
   const [edNotes, setEdNotes] = useState('');
   const [edSaving, setEdSaving] = useState(false);
+  const [edError, setEdError] = useState('');
+
+  const invitedItem = invitedCaixinhaId
+    ? directory.find((c) => c.id === invitedCaixinhaId) || null
+    : null;
 
   useEffect(() => {
-    if (!selectedCaixinhaId && directory.length > 0) {
+    if (invitedItem) {
+      setSelectedCaixinhaId(invitedItem.id);
+      setShowNewForm(true);
+    } else if (!selectedCaixinhaId && directory.length > 0) {
       setSelectedCaixinhaId(directory[0].id);
     }
-  }, [directory, selectedCaixinhaId]);
+  }, [directory, selectedCaixinhaId, invitedItem]);
 
   useEffect(() => {
     if (myRequests.length === 0) {
@@ -94,12 +120,38 @@ export function PreRegisterView({
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
+    setFormError('');
+
+    const cleanName = normalizePersonName(name);
+    if (cleanName.length < 2) {
+      setFormError('Informe seu nome completo.');
+      return;
+    }
+    const phoneErr = validatePhoneField(phone);
+    if (phoneErr) {
+      setFormError(phoneErr);
+      return;
+    }
+    const pix1Err = validatePixKey(pix1Key, pix1Type, 'PIX 1');
+    if (pix1Err) {
+      setFormError(pix1Err);
+      return;
+    }
+    if (pix2Key.trim() && !pix2Type) {
+      setFormError('PIX 2: selecione o tipo da chave secundária.');
+      return;
+    }
+    const pix2Err = validatePixKey(pix2Key, pix2Type, 'PIX 2');
+    if (pix2Err) {
+      setFormError(pix2Err);
+      return;
+    }
+
     setSaving(true);
     try {
       const target = directory.find((c) => c.id === selectedCaixinhaId);
       await onSubmit({
-        name: name.trim(),
+        name: cleanName,
         phone: phone.trim(),
         caixinhaId: target ? target.id : 'unassigned',
         caixinhaName: target ? target.name : 'Sem caixinha selecionada',
@@ -115,32 +167,65 @@ export function PreRegisterView({
       });
       setNotes('');
       setShowNewForm(false);
+      if (invitedItem) {
+        onClearInvite?.();
+      }
     } finally {
       setSaving(false);
     }
   }
 
   function openEdit(r: JoinRequest) {
+    const p1Type = r.pix1Type || 'cpf';
+    const p2Type = r.pix2Type || '';
     setEditing(r);
-    setEdName(r.name);
-    setEdPhone(r.phone || '');
+    setEdName(formatPersonName(r.name));
+    setEdPhone(formatPhoneBR(r.phone || ''));
     setEdQuotas(r.requestedQuotas);
-    setEdPix1Type(r.pix1Type || 'cpf');
-    setEdPix1Key(r.pix1Key || '');
+    setEdPix1Type(p1Type);
+    setEdPix1Key(formatPixKey(r.pix1Key || '', p1Type));
     setEdPix1Bank(r.pix1Bank || '');
-    setEdPix2Type(r.pix2Type || '');
-    setEdPix2Key(r.pix2Key || '');
+    setEdPix2Type(p2Type);
+    setEdPix2Key(p2Type ? formatPixKey(r.pix2Key || '', p2Type) : r.pix2Key || '');
     setEdPix2Bank(r.pix2Bank || '');
     setEdNotes(r.notes || '');
+    setEdError('');
   }
 
   async function handleSaveEdit(e: FormEvent) {
     e.preventDefault();
-    if (!editing || !edName.trim()) return;
+    if (!editing) return;
+    setEdError('');
+
+    const cleanName = normalizePersonName(edName);
+    if (cleanName.length < 2) {
+      setEdError('Informe seu nome completo.');
+      return;
+    }
+    const phoneErr = validatePhoneField(edPhone);
+    if (phoneErr) {
+      setEdError(phoneErr);
+      return;
+    }
+    const pix1Err = validatePixKey(edPix1Key, edPix1Type, 'PIX 1');
+    if (pix1Err) {
+      setEdError(pix1Err);
+      return;
+    }
+    if (edPix2Key.trim() && !edPix2Type) {
+      setEdError('PIX 2: selecione o tipo da chave secundária.');
+      return;
+    }
+    const pix2Err = validatePixKey(edPix2Key, edPix2Type, 'PIX 2');
+    if (pix2Err) {
+      setEdError(pix2Err);
+      return;
+    }
+
     setEdSaving(true);
     try {
       await onUpdateOwn(editing.id, {
-        name: edName.trim(),
+        name: cleanName,
         phone: edPhone.trim(),
         requestedQuotas: Math.max(1, Math.min(50, edQuotas)),
         pix1Type: edPix1Type,
@@ -280,6 +365,7 @@ export function PreRegisterView({
       {showNewForm && (
         <form
           onSubmit={handleCreate}
+          noValidate
           className="p-5 sm:p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5"
         >
           <div className="flex items-center gap-2">
@@ -289,12 +375,36 @@ export function PreRegisterView({
             </h3>
           </div>
 
+          {formError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {formError}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Escolha a caixinha ativa
+                {invitedItem ? 'Caixinha selecionada pelo link de convite' : 'Escolha a caixinha ativa'}
               </label>
-              {directory.length > 0 ? (
+              {invitedItem ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40">
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-teal-900 dark:text-teal-200 min-w-0">
+                    <Link2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <span className="truncate">
+                      {formatCaixinhaLabel(invitedItem.name, invitedItem.year, invitedItem.id)}
+                    </span>
+                  </div>
+                  {onClearInvite && (
+                    <button
+                      type="button"
+                      onClick={onClearInvite}
+                      className="text-[11px] font-medium text-teal-800 dark:text-teal-300 underline hover:opacity-80 shrink-0 cursor-pointer text-left sm:text-right"
+                    >
+                      Trocar caixinha
+                    </button>
+                  )}
+                </div>
+              ) : directory.length > 0 ? (
                 <select
                   value={selectedCaixinhaId}
                   onChange={(e) => setSelectedCaixinhaId(e.target.value)}
@@ -314,8 +424,9 @@ export function PreRegisterView({
                 </div>
               )}
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Confira bem antes de enviar: depois de enviado, apenas o Master pode trocar a
-                caixinha selecionada.
+                {invitedItem
+                  ? 'Link direto confirmado! Basta conferir seus dados e enviar o pré-cadastro.'
+                  : 'Confira bem antes de enviar: depois de enviado, apenas o Master pode trocar a caixinha selecionada.'}
               </p>
             </div>
 
@@ -327,7 +438,8 @@ export function PreRegisterView({
                 type="text"
                 required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setName(formatPersonName(e.target.value))}
+                placeholder="Nome e sobrenome"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -349,11 +461,12 @@ export function PreRegisterView({
                 Telefone / WhatsApp
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="(00) 90000-0000"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPhone(formatPhoneBR(e.target.value))}
+                placeholder="(91) 90000-0000"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
 
@@ -380,7 +493,11 @@ export function PreRegisterView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <select
                 value={pix1Type}
-                onChange={(e) => setPix1Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix1Type(next);
+                  setPix1Key((prev) => formatPixKey(prev, next));
+                }}
                 className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="cpf">CPF / CNPJ</option>
@@ -390,9 +507,9 @@ export function PreRegisterView({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX principal"
+                placeholder={getPixPlaceholder(pix1Type)}
                 value={pix1Key}
-                onChange={(e) => setPix1Key(e.target.value)}
+                onChange={(e) => setPix1Key(formatPixKey(e.target.value, pix1Type))}
                 className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
@@ -410,7 +527,11 @@ export function PreRegisterView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <select
                 value={pix2Type}
-                onChange={(e) => setPix2Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix2Type(next);
+                  setPix2Key((prev) => (next ? formatPixKey(prev, next) : ''));
+                }}
                 className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="">Não informar</option>
@@ -421,17 +542,19 @@ export function PreRegisterView({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX alternativa"
+                disabled={!pix2Type}
+                placeholder={pix2Type ? getPixPlaceholder(pix2Type) : 'Selecione o tipo'}
                 value={pix2Key}
-                onChange={(e) => setPix2Key(e.target.value)}
-                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPix2Key(formatPixKey(e.target.value, pix2Type))}
+                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
               <input
                 type="text"
+                disabled={!pix2Type}
                 placeholder="Banco (opcional)"
                 value={pix2Bank}
                 onChange={(e) => setPix2Bank(e.target.value)}
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
             </div>
           </div>
@@ -482,7 +605,12 @@ export function PreRegisterView({
         }
         maxWidth="max-w-xl"
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4">
+        <form onSubmit={handleSaveEdit} noValidate className="space-y-4">
+          {edError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {edError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -492,7 +620,8 @@ export function PreRegisterView({
                 type="text"
                 required
                 value={edName}
-                onChange={(e) => setEdName(e.target.value)}
+                onChange={(e) => setEdName(formatPersonName(e.target.value))}
+                placeholder="Nome e sobrenome"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -501,10 +630,12 @@ export function PreRegisterView({
                 Telefone / WhatsApp
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 value={edPhone}
-                onChange={(e) => setEdPhone(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setEdPhone(formatPhoneBR(e.target.value))}
+                placeholder="(91) 90000-0000"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
             <div>
@@ -540,7 +671,11 @@ export function PreRegisterView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={edPix1Type}
-                onChange={(e) => setEdPix1Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setEdPix1Type(next);
+                  setEdPix1Key((prev) => formatPixKey(prev, next));
+                }}
                 className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="cpf">CPF / CNPJ</option>
@@ -550,9 +685,9 @@ export function PreRegisterView({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX principal"
+                placeholder={getPixPlaceholder(edPix1Type)}
                 value={edPix1Key}
-                onChange={(e) => setEdPix1Key(e.target.value)}
+                onChange={(e) => setEdPix1Key(formatPixKey(e.target.value, edPix1Type))}
                 className="px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
@@ -570,7 +705,11 @@ export function PreRegisterView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={edPix2Type}
-                onChange={(e) => setEdPix2Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setEdPix2Type(next);
+                  setEdPix2Key((prev) => (next ? formatPixKey(prev, next) : ''));
+                }}
                 className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="">Não informar</option>
@@ -581,17 +720,19 @@ export function PreRegisterView({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX alternativa"
+                disabled={!edPix2Type}
+                placeholder={edPix2Type ? getPixPlaceholder(edPix2Type) : 'Selecione o tipo'}
                 value={edPix2Key}
-                onChange={(e) => setEdPix2Key(e.target.value)}
-                className="px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setEdPix2Key(formatPixKey(e.target.value, edPix2Type))}
+                className="px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
               <input
                 type="text"
+                disabled={!edPix2Type}
                 placeholder="Banco"
                 value={edPix2Bank}
                 onChange={(e) => setEdPix2Bank(e.target.value)}
-                className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
             </div>
           </div>

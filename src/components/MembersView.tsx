@@ -5,6 +5,7 @@ import {
   CalendarPlus,
   Check,
   Copy,
+  Link2,
   Pencil,
   Plus,
   Trash2,
@@ -29,6 +30,18 @@ import {
 import { ConfirmModal, Modal } from './Modal';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 import { ImportMembersModal } from './ImportMembersModal';
+import { InviteLinkModal } from './InviteLinkModal';
+import {
+  formatPersonName,
+  formatPhoneBR,
+  formatPixKey,
+  getPixPlaceholder,
+  normalizeEmailInput,
+  normalizePersonName,
+  validateEmailField,
+  validatePhoneField,
+  validatePixKey,
+} from '../lib/formatters';
 
 export function MembersView({
   caixinha,
@@ -148,6 +161,7 @@ export function MembersView({
   const [statusFilter, setStatusFilter] = useState<'all' | MemberStatus>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
   const [deleting, setDeleting] = useState<Member | null>(null);
   const [copiedId, setCopiedId] = useState('');
@@ -168,6 +182,7 @@ export function MembersView({
   const [pix2Bank, setPix2Bank] = useState('');
   const [notes, setNotes] = useState('');
   const [generateSchedule, setGenerateSchedule] = useState(true);
+  const [formError, setFormError] = useState('');
 
   const closing = useMemo(
     () => calculateClosingSummary(members, ledger, loans, raffles, caixinha.rules),
@@ -211,37 +226,73 @@ export function MembersView({
     setPix2Bank('');
     setNotes('');
     setGenerateSchedule(true);
+    setFormError('');
     setModalOpen(true);
   }
 
   function openEdit(m: Member) {
     setEditing(m);
-    setName(m.name);
-    setEmail(m.email);
-    setPhone(m.phone || '');
+    const p1Type = m.pix1Type || 'cpf';
+    const p2Type = m.pix2Type || '';
+    setName(formatPersonName(m.name));
+    setEmail(normalizeEmailInput(m.email));
+    setPhone(formatPhoneBR(m.phone || ''));
     setRole(m.role);
     setQuotas(m.quotas);
     setStatus(m.status);
-    setPix1Type(m.pix1Type || 'cpf');
-    setPix1Key(m.pix1Key || '');
+    setPix1Type(p1Type);
+    setPix1Key(formatPixKey(m.pix1Key || '', p1Type));
     setPix1Bank(m.pix1Bank || '');
-    setPix2Type(m.pix2Type || '');
-    setPix2Key(m.pix2Key || '');
+    setPix2Type(p2Type);
+    setPix2Key(p2Type ? formatPixKey(m.pix2Key || '', p2Type) : m.pix2Key || '');
     setPix2Bank(m.pix2Bank || '');
     setNotes(m.notes || '');
     setGenerateSchedule(false);
+    setFormError('');
     setModalOpen(true);
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
+    setFormError('');
+
+    const cleanName = normalizePersonName(name);
+    if (cleanName.length < 2) {
+      setFormError('Informe o nome completo.');
+      return;
+    }
+    const cleanEmail = normalizeEmailInput(email);
+    const emailErr = validateEmailField(cleanEmail, false);
+    if (emailErr) {
+      setFormError(emailErr);
+      return;
+    }
+    const phoneErr = validatePhoneField(phone);
+    if (phoneErr) {
+      setFormError(phoneErr);
+      return;
+    }
+    const pix1Err = validatePixKey(pix1Key, pix1Type, 'PIX 1');
+    if (pix1Err) {
+      setFormError(pix1Err);
+      return;
+    }
+    if (pix2Key.trim() && !pix2Type) {
+      setFormError('PIX 2: selecione o tipo da chave secundária.');
+      return;
+    }
+    const pix2Err = validatePixKey(pix2Key, pix2Type, 'PIX 2');
+    if (pix2Err) {
+      setFormError(pix2Err);
+      return;
+    }
+
     setSaving(true);
     try {
       if (editing) {
         await onUpdateMember(editing, {
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
+          name: cleanName,
+          email: cleanEmail,
           phone: phone.trim(),
           role: isMaster ? role : editing.role,
           quotas,
@@ -256,8 +307,8 @@ export function MembersView({
         });
       } else {
         await onAddMember({
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
+          name: cleanName,
+          email: cleanEmail,
           phone: phone.trim(),
           role: isMaster ? role : 'member',
           quotas,
@@ -299,6 +350,14 @@ export function MembersView({
         </div>
         {canManageMembers && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setInviteOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-50 dark:hover:bg-teal-950/70 text-teal-800 dark:text-teal-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Link2 className="w-4 h-4" />
+              Convidar
+            </button>
             {onImportMembers && importableCaixinhas.length > 0 && (
               <button
                 type="button"
@@ -541,7 +600,12 @@ export function MembersView({
         subtitle="O e-mail vincula automaticamente a conta da pessoa ao entrar no app (Google ou e-mail e senha)."
         maxWidth="max-w-2xl"
       >
-        <form onSubmit={handleSave} className="space-y-4">
+        <form onSubmit={handleSave} noValidate className="space-y-4">
+          {formError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -551,7 +615,8 @@ export function MembersView({
                 type="text"
                 required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setName(formatPersonName(e.target.value))}
+                placeholder="Nome e sobrenome"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -562,7 +627,7 @@ export function MembersView({
               <input
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => setEmail(normalizeEmailInput(e.target.value))}
                 placeholder="nome@exemplo.com"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
@@ -572,11 +637,12 @@ export function MembersView({
                 Telefone / WhatsApp
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="(00) 90000-0000"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPhone(formatPhoneBR(e.target.value))}
+                placeholder="(91) 90000-0000"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -634,7 +700,11 @@ export function MembersView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <select
                 value={pix1Type}
-                onChange={(e) => setPix1Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix1Type(next);
+                  setPix1Key((prev) => formatPixKey(prev, next));
+                }}
                 className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="cpf">CPF / CNPJ</option>
@@ -644,9 +714,9 @@ export function MembersView({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX principal"
+                placeholder={getPixPlaceholder(pix1Type)}
                 value={pix1Key}
-                onChange={(e) => setPix1Key(e.target.value)}
+                onChange={(e) => setPix1Key(formatPixKey(e.target.value, pix1Type))}
                 className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
@@ -664,7 +734,11 @@ export function MembersView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <select
                 value={pix2Type}
-                onChange={(e) => setPix2Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix2Type(next);
+                  setPix2Key((prev) => (next ? formatPixKey(prev, next) : ''));
+                }}
                 className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="">Não informar</option>
@@ -675,17 +749,19 @@ export function MembersView({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX alternativa"
+                disabled={!pix2Type}
+                placeholder={pix2Type ? getPixPlaceholder(pix2Type) : 'Selecione o tipo'}
                 value={pix2Key}
-                onChange={(e) => setPix2Key(e.target.value)}
-                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPix2Key(formatPixKey(e.target.value, pix2Type))}
+                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
               <input
                 type="text"
+                disabled={!pix2Type}
                 placeholder="Banco (opcional)"
                 value={pix2Bank}
                 onChange={(e) => setPix2Bank(e.target.value)}
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
             </div>
           </div>
@@ -747,6 +823,13 @@ export function MembersView({
           onImport={onImportMembers}
         />
       )}
+
+      <InviteLinkModal
+        open={inviteOpen}
+        caixinha={caixinha}
+        onClose={() => setInviteOpen(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

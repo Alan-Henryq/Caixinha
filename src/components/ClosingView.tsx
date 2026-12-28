@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Lock } from 'lucide-react';
+import { Calculator, Lock, Share2 } from 'lucide-react';
 import { Caixinha, LedgerEntry, Loan, Member, Raffle } from '../types';
-import { calculateClosingSummary, copyToClipboard, formatBRL, formatDateBR } from '../lib/finance';
+import { calculateClosingSummary, formatBRL, formatDateBR } from '../lib/finance';
 import { ConfirmModal } from './Modal';
+import { ShareMessageModal } from './ShareMessageModal';
 
 export function ClosingView({
   caixinha,
@@ -13,6 +14,7 @@ export function ClosingView({
   loans,
   raffles,
   onCloseCycle,
+  onOpenSimulator,
   onNotify,
 }: {
   caixinha: Caixinha;
@@ -23,17 +25,18 @@ export function ClosingView({
   loans: Loan[];
   raffles: Raffle[];
   onCloseCycle: () => Promise<void>;
+  onOpenSimulator?: () => void;
   onNotify: (msg: string) => void;
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
 
   const summary = useMemo(
     () => calculateClosingSummary(members, ledger, loans, raffles, caixinha.rules),
     [members, ledger, loans, raffles, caixinha.rules]
   );
 
-  async function handleCopySummary() {
+  const summaryMessage = useMemo(() => {
     const lines = [
       `*Resumo de Fechamento — ${caixinha.name} (${caixinha.year})*`,
       `Quitação: ${formatDateBR(caixinha.rules.settlementDate)} | Abertura: ${formatDateBR(caixinha.rules.openingDate)}`,
@@ -52,13 +55,8 @@ export function ClosingView({
           }`
       ),
     ];
-    const ok = await copyToClipboard(lines.join('\n'));
-    if (ok) {
-      setCopied(true);
-      onNotify('Resumo pronto para colar no WhatsApp.');
-      setTimeout(() => setCopied(false), 2200);
-    }
-  }
+    return lines.join('\n');
+  }, [caixinha, summary]);
 
   return (
     <div className="space-y-6">
@@ -72,14 +70,25 @@ export function ClosingView({
             {formatDateBR(caixinha.rules.openingDate)} · Taxa admin: {formatBRL(caixinha.rules.adminFeePerQuota)}/cota
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {isAdminView && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenSimulator && (
             <button
-              onClick={handleCopySummary}
+              type="button"
+              onClick={onOpenSimulator}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? 'Copiado' : 'Copiar resumo'}
+              <Calculator className="w-3.5 h-3.5" />
+              Simulador
+            </button>
+          )}
+          {isAdminView && (
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Compartilhar resumo
             </button>
           )}
           {isAdminView && canCloseCycle && caixinha.status === 'active' && (
@@ -232,6 +241,15 @@ export function ClosingView({
           await onCloseCycle();
           setConfirmOpen(false);
         }}
+      />
+
+      <ShareMessageModal
+        open={shareOpen}
+        title="Compartilhar resumo de fechamento"
+        subtitle="Edite o texto se quiser e envie ou copie para o aplicativo que preferir."
+        initialText={summaryMessage}
+        onClose={() => setShareOpen(false)}
+        onNotify={onNotify}
       />
     </div>
   );

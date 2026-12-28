@@ -16,6 +16,15 @@ import { ConfirmModal } from './Modal';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 import { UserManagementPanel } from './UserManagementPanel';
 import { ResetRequest, SystemResetPanel } from './SystemResetPanel';
+import {
+  formatPersonName,
+  formatPixKey,
+  getPixPlaceholder,
+  normalizeEmailInput,
+  normalizePersonName,
+  validateEmailField,
+  validatePixKey,
+} from '../lib/formatters';
 
 export function SettingsView({
   caixinha,
@@ -43,12 +52,18 @@ export function SettingsView({
   const [pix, setPix] = useState<OfficialPix>(caixinha.officialPix);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [formError, setFormError] = useState('');
 
   useEffect(() => {
     setName(caixinha.name);
     setYear(caixinha.year);
     setRules(caixinha.rules);
-    setPix(caixinha.officialPix);
+    setPix({
+      ...caixinha.officialPix,
+      key: formatPixKey(caixinha.officialPix.key || '', caixinha.officialPix.keyType),
+      holderName: formatPersonName(caixinha.officialPix.holderName || ''),
+    });
+    setFormError('');
   }, [caixinha]);
 
   function handleMinIntCountChange(count: number) {
@@ -71,6 +86,14 @@ export function SettingsView({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    setFormError('');
+    if (canEditPix) {
+      const pixErr = validatePixKey(pix.key, pix.keyType, 'PIX oficial');
+      if (pixErr) {
+        setFormError(pixErr);
+        return;
+      }
+    }
     setSaving(true);
     try {
       const payload: Parameters<typeof onSave>[0] = {};
@@ -83,7 +106,11 @@ export function SettingsView({
         };
       }
       if (canEditPix) {
-        payload.officialPix = pix;
+        payload.officialPix = {
+          ...pix,
+          key: pix.key.trim(),
+          holderName: normalizePersonName(pix.holderName || ''),
+        };
       }
       await onSave(payload);
     } finally {
@@ -92,7 +119,7 @@ export function SettingsView({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6 max-w-4xl">
+    <form onSubmit={handleSubmit} noValidate className="space-y-6 max-w-4xl">
       <div>
         <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
           Configurações da caixinha
@@ -117,13 +144,21 @@ export function SettingsView({
             <span className="text-xs text-amber-700 dark:text-amber-400">Somente leitura</span>
           )}
         </div>
+        {formError && (
+          <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+            {formError}
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Tipo da chave</label>
             <select
               disabled={!canEditPix}
               value={pix.keyType}
-              onChange={(e) => setPix({ ...pix, keyType: e.target.value as PixKeyType })}
+              onChange={(e) => {
+                const nextType = e.target.value as PixKeyType;
+                setPix({ ...pix, keyType: nextType, key: formatPixKey(pix.key, nextType) });
+              }}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             >
               <option value="random">Chave aleatória</option>
@@ -138,8 +173,8 @@ export function SettingsView({
               type="text"
               disabled={!canEditPix}
               value={pix.key}
-              onChange={(e) => setPix({ ...pix, key: e.target.value })}
-              placeholder="Cole a chave PIX oficial da caixinha"
+              onChange={(e) => setPix({ ...pix, key: formatPixKey(e.target.value, pix.keyType) })}
+              placeholder={getPixPlaceholder(pix.keyType)}
               className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
@@ -149,7 +184,8 @@ export function SettingsView({
               type="text"
               disabled={!canEditPix}
               value={pix.holderName}
-              onChange={(e) => setPix({ ...pix, holderName: e.target.value })}
+              onChange={(e) => setPix({ ...pix, holderName: formatPersonName(e.target.value) })}
+              placeholder="Nome completo do titular"
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
@@ -607,6 +643,7 @@ export function MasterAdminsView({
 }) {
   const [perms, setPerms] = useState<AdminPermissions>(caixinha.adminPermissions);
   const [newEmail, setNewEmail] = useState('');
+  const [adminEmailError, setAdminEmailError] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -615,9 +652,17 @@ export function MasterAdminsView({
 
   async function handleAddAdmin(e: React.FormEvent) {
     e.preventDefault();
-    const norm = newEmail.trim().toLowerCase();
-    if (!norm || !norm.includes('@')) return;
-    if (caixinha.adminEmails.includes(norm)) return;
+    setAdminEmailError('');
+    const norm = normalizeEmailInput(newEmail);
+    const err = validateEmailField(norm, true);
+    if (err) {
+      setAdminEmailError(err);
+      return;
+    }
+    if (caixinha.adminEmails.includes(norm)) {
+      setAdminEmailError('Este e-mail já é administrador desta caixinha.');
+      return;
+    }
     await onUpdateAdminEmails([...caixinha.adminEmails, norm]);
     setNewEmail('');
   }
@@ -647,12 +692,15 @@ export function MasterAdminsView({
           </h3>
         </div>
 
-        <form onSubmit={handleAddAdmin} className="flex flex-col sm:flex-row gap-2">
+        <form onSubmit={handleAddAdmin} noValidate className="flex flex-col sm:flex-row gap-2">
           <input
             type="email"
             required
             value={newEmail}
-            onChange={(e) => setNewEmail(e.target.value)}
+            onChange={(e) => {
+              setNewEmail(normalizeEmailInput(e.target.value));
+              if (adminEmailError) setAdminEmailError('');
+            }}
             placeholder="E-mail do administrador (ex.: pessoa@exemplo.com)"
             className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
@@ -663,6 +711,9 @@ export function MasterAdminsView({
             Adicionar admin
           </button>
         </form>
+        {adminEmailError && (
+          <p className="text-xs text-red-600 dark:text-red-400">{adminEmailError}</p>
+        )}
 
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {caixinha.adminEmails.map((em) => (

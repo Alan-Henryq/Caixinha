@@ -12,7 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'share-target-sw.js'],
         manifest: {
           id: '/',
           name: 'Caixinha Fácil',
@@ -46,8 +46,24 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          share_target: {
+            action: '/share-receipt',
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: {
+              title: 'title',
+              text: 'text',
+              files: [
+                {
+                  name: 'receipt',
+                  accept: ['image/*', 'application/pdf', '.jpg', '.jpeg', '.png', '.webp', '.pdf'],
+                },
+              ],
+            },
+          },
         },
         workbox: {
+          importScripts: ['/share-target-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [

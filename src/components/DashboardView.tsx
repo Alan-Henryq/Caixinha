@@ -11,12 +11,15 @@ import {
 import {
   AlertTriangle,
   ArrowUpRight,
+  Calculator,
+  Link2,
   RotateCcw,
   Upload,
 } from 'lucide-react';
 import {
   AppSection,
   Caixinha,
+  CaixinhaNotice,
   LedgerEntry,
   Loan,
   Member,
@@ -34,11 +37,13 @@ import {
   MONTH_NAMES,
 } from '../lib/finance';
 import { OfficialPixBanner } from './OfficialPixBanner';
+import { NoticeBoardBanner } from './NoticeBoardBanner';
 
 export function DashboardView({
   caixinha,
   isAdminView,
   canEditPix,
+  authorName,
   currentMember,
   members,
   ledger,
@@ -47,12 +52,16 @@ export function DashboardView({
   receipts,
   onNavigate,
   onEditPix,
+  onSaveNotice,
+  onOpenSimulator,
+  onOpenInvite,
   onUploadReceiptForEntry,
   onNotify,
 }: {
   caixinha: Caixinha;
   isAdminView: boolean;
   canEditPix: boolean;
+  authorName: string;
   currentMember: Member | null;
   members: Member[];
   ledger: LedgerEntry[];
@@ -61,6 +70,9 @@ export function DashboardView({
   receipts: Receipt[];
   onNavigate: (section: AppSection) => void;
   onEditPix: () => void;
+  onSaveNotice: (notice: CaixinhaNotice) => Promise<void>;
+  onOpenSimulator: () => void;
+  onOpenInvite?: () => void;
   onUploadReceiptForEntry: (entry: LedgerEntry) => void;
   onNotify: (msg: string) => void;
 }) {
@@ -199,12 +211,41 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
+      <NoticeBoardBanner
+        caixinha={caixinha}
+        canEdit={isAdminView}
+        authorName={authorName}
+        onSaveNotice={onSaveNotice}
+        onNotify={onNotify}
+      />
+
       <OfficialPixBanner
         pix={caixinha.officialPix}
         canEdit={canEditPix}
         onEdit={onEditPix}
         onCopied={onNotify}
       />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenSimulator}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+        >
+          <Calculator className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+          Simulador rápido
+        </button>
+        {isAdminView && onOpenInvite && (
+          <button
+            type="button"
+            onClick={onOpenInvite}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+            Convidar participante (link / QR)
+          </button>
+        )}
+      </div>
 
       {/* Alertas operacionais para Admin/Master */}
       {isAdminView && (pendingReceiptsCount > 0 || dropoutAlerts.length > 0) && (

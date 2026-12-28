@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   Eye,
   Plus,
+  QrCode,
   RotateCcw,
+  Share2,
   Upload,
   X,
 } from 'lucide-react';
@@ -27,12 +29,22 @@ import {
   MONTH_NAMES,
   todayISO,
 } from '../lib/finance';
+import {
+  buildGroupPendingSummaryMessage,
+  buildOverdueMessage,
+  buildPaymentConfirmationMessage,
+  buildReminderMessage,
+} from '../lib/pixPayload';
 import { Modal } from './Modal';
 import { OfficialPixBanner } from './OfficialPixBanner';
+import { PixQrModal } from './PixQrModal';
+import { ShareMessageModal, ShareMessageTemplate } from './ShareMessageModal';
 
 export function UploadReceiptModal({
   open,
   entry,
+  availableEntries,
+  initialFile,
   caixinha,
   onClose,
   onSubmit,
@@ -40,6 +52,8 @@ export function UploadReceiptModal({
 }: {
   open: boolean;
   entry: LedgerEntry | null;
+  availableEntries?: LedgerEntry[];
+  initialFile?: File | null;
   caixinha: Caixinha;
   onClose: () => void;
   onSubmit: (
@@ -55,6 +69,7 @@ export function UploadReceiptModal({
   ) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
+  const [selectedEntryId, setSelectedEntryId] = useState('');
   const [amount, setAmount] = useState(0);
   const [paymentDate, setPaymentDate] = useState(todayISO());
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pix');
@@ -64,18 +79,69 @@ export function UploadReceiptModal({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Sync default amount when entry changes
+  const activeEntry = useMemo(() => {
+    if (entry) return entry;
+    if (availableEntries && availableEntries.length > 0) {
+      return availableEntries.find((e) => e.id === selectedEntryId) || availableEntries[0];
+    }
+    return null;
+  }, [entry, availableEntries, selectedEntryId]);
+
+  // Reset form when modal opens with a new entry or shared file
   useEffect(() => {
+    if (!open) return;
     if (entry) {
-      const remaining = Math.max(0, entry.expectedAmount - entry.paidAmount);
-      setAmount(remaining > 0 ? Number(remaining.toFixed(2)) : entry.expectedAmount);
-      setPaymentDate(todayISO());
+      setSelectedEntryId(entry.id);
+    } else if (availableEntries && availableEntries.length > 0) {
+      setSelectedEntryId((prev) =>
+        availableEntries.some((e) => e.id === prev) ? prev : availableEntries[0].id
+      );
+    } else {
+      setSelectedEntryId('');
+    }
+    setPaymentDate(todayISO());
+    setNotes('');
+    setError('');
+    if (!initialFile) {
       setImageDataUrl('');
       setFileName('');
-      setNotes('');
-      setError('');
     }
-  }, [entry]);
+  }, [open, entry, availableEntries, initialFile]);
+
+  // Auto-process file received from Android Web Share Target
+  useEffect(() => {
+    if (!open || !initialFile) return;
+    let cancelled = false;
+    setError('');
+    setFileName(initialFile.name.slice(0, 100));
+    compressReceiptImage(initialFile)
+      .then((compressed) => {
+        if (!cancelled) {
+          setImageDataUrl(compressed);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setImageDataUrl('');
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível ler o arquivo compartilhado. Envie uma imagem (JPG/PNG).'
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, initialFile]);
+
+  // Sync default amount when active entry changes
+  useEffect(() => {
+    if (activeEntry && open) {
+      const remaining = Math.max(0, activeEntry.expectedAmount - activeEntry.paidAmount);
+      setAmount(remaining > 0 ? Number(remaining.toFixed(2)) : activeEntry.expectedAmount);
+    }
+  }, [activeEntry, open]);
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -92,7 +158,10 @@ export function UploadReceiptModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!entry) return;
+    if (!activeEntry) {
+      setError('Selecione a qual lançamento este comprovante pertence.');
+      return;
+    }
     if (!imageDataUrl) {
       setError('Anexe a foto ou imagem do comprovante de pagamento.');
       return;
@@ -104,7 +173,7 @@ export function UploadReceiptModal({
     setLoading(true);
     setError('');
     try {
-      await onSubmit(entry, {
+      await onSubmit(activeEntry, {
         amount,
         paymentDate,
         paymentMethod,
@@ -120,18 +189,57 @@ export function UploadReceiptModal({
     }
   }
 
-  if (!entry) return null;
+  if (!open) return null;
+  if (!activeEntry && !(availableEntries && availableEntries.length > 0)) return null;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Enviar comprovante de pagamento"
-      subtitle={entry.label}
+      subtitle={
+        activeEntry
+          ? activeEntry.label
+          : 'Selecione o lançamento correspondente ao comprovante recebido'
+      }
       maxWidth="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <OfficialPixBanner pix={caixinha.officialPix} canEdit={false} onCopied={onNotify} />
+        {initialFile && (
+          <div className="p-3 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 text-xs text-teal-900 dark:text-teal-200">
+            <strong>Comprovante recebido de outro aplicativo.</strong> Escolha o lançamento correto,
+            confira o valor e toque em Enviar para conferência.
+          </div>
+        )}
+
+        {!entry && availableEntries && availableEntries.length > 0 && (
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Qual lançamento você pagou? *
+            </label>
+            <select
+              value={activeEntry?.id || ''}
+              onChange={(e) => setSelectedEntryId(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+            >
+              {availableEntries.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.memberName ? `${item.memberName} — ` : ''}
+                  {item.label} ({formatBRL(Math.max(0, item.expectedAmount - item.paidAmount) || item.expectedAmount)} · venc. {formatDateBR(item.dueDate)})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <OfficialPixBanner
+          pix={caixinha.officialPix}
+          canEdit={false}
+          defaultAmount={amount}
+          txDescription={activeEntry?.label}
+          txid={activeEntry?.id.slice(0, 20)}
+          onCopied={onNotify}
+        />
 
         {error && (
           <div className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
@@ -248,6 +356,7 @@ export function LedgerView({
   onMarkPaid,
   onAddCustomEntry,
   onUploadReceipt,
+  onNotify,
 }: {
   caixinha: Caixinha;
   isAdminView: boolean;
@@ -265,12 +374,24 @@ export function LedgerView({
     paidAmount: number;
   }) => Promise<void>;
   onUploadReceipt: (entry: LedgerEntry) => void;
+  onNotify: (msg: string) => void;
 }) {
   const [nameFilter, setNameFilter] = useState('');
   const [monthFilter, setMonthFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [newOpen, setNewOpen] = useState(false);
+
+  // Modais Etapa 1: PIX QR Code e Mensagens prontas
+  const [pixTarget, setPixTarget] = useState<{ entry: LedgerEntry; amount: number } | null>(null);
+  const [shareState, setShareState] = useState<{
+    open: boolean;
+    title: string;
+    subtitle?: string;
+    initialText?: string;
+    templates?: ShareMessageTemplate[];
+    initialTemplateId?: string;
+  }>({ open: false, title: '' });
 
   // Novo lançamento avulso
   const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.id || '');
@@ -339,18 +460,47 @@ export function LedgerView({
             Juros de atraso configurados: {caixinha.rules.lateInterestRate}% ao mês (juros sobre juros) após o vencimento.
           </p>
         </div>
-        {isAdminView && members.length > 0 && (
-          <button
-            onClick={() => {
-              setSelectedMemberId(members[0]?.id || '');
-              setNewOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Novo lançamento
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isAdminView && (
+            <button
+              type="button"
+              onClick={() => {
+                const filterParts = [
+                  monthFilter !== 'all' ? MONTH_NAMES[Number(monthFilter) - 1] : '',
+                  typeFilter !== 'all' ? getLedgerTypeLabel(typeFilter as LedgerType) : '',
+                ].filter(Boolean);
+                const text = buildGroupPendingSummaryMessage({
+                  caixinha,
+                  entries: filtered,
+                  filterLabel: filterParts.length > 0 ? filterParts.join(' · ') : 'Todos os lançamentos',
+                });
+                setShareState({
+                  open: true,
+                  title: 'Resumo de pendências para o grupo',
+                  subtitle: 'Edite se desejar e compartilhe no grupo ou copie o texto.',
+                  initialText: text,
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" />
+              Resumo p/ grupo
+            </button>
+          )}
+          {isAdminView && members.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMemberId(members[0]?.id || '');
+                setNewOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Novo lançamento
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filtros */}
@@ -506,8 +656,27 @@ export function LedgerView({
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {entry.status !== 'paid' && entry.status !== 'in_review' && caixinha.officialPix.key && (
+                          <button
+                            type="button"
+                            title="Gerar PIX Copia e Cola / QR Code com valor exato"
+                            onClick={() =>
+                              setPixTarget({
+                                entry,
+                                amount: late?.isLate
+                                  ? Number(late.totalDue.toFixed(2))
+                                  : Math.max(0, entry.expectedAmount - entry.paidAmount) || entry.expectedAmount,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <QrCode className="w-3 h-3" />
+                            PIX
+                          </button>
+                        )}
                         {entry.status !== 'paid' && entry.status !== 'in_review' && (
                           <button
+                            type="button"
                             onClick={() => onUploadReceipt(entry)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"
                           >
@@ -515,8 +684,53 @@ export function LedgerView({
                             Comprovante
                           </button>
                         )}
+                        {isAdminView && (
+                          <button
+                            type="button"
+                            title={
+                              entry.status === 'paid'
+                                ? 'Compartilhar confirmação de pagamento'
+                                : 'Compartilhar lembrete ou cobrança'
+                            }
+                            onClick={() => {
+                              if (entry.status === 'paid') {
+                                setShareState({
+                                  open: true,
+                                  title: `Confirmação — ${entry.memberName}`,
+                                  subtitle: entry.label,
+                                  initialText: buildPaymentConfirmationMessage({ caixinha, entry }),
+                                });
+                              } else {
+                                const templates: ShareMessageTemplate[] = [
+                                  {
+                                    id: 'reminder',
+                                    label: 'Lembrete',
+                                    text: buildReminderMessage({ caixinha, entry }),
+                                  },
+                                  {
+                                    id: 'overdue',
+                                    label: 'Cobrança em atraso',
+                                    text: buildOverdueMessage({ caixinha, entry }),
+                                  },
+                                ];
+                                setShareState({
+                                  open: true,
+                                  title: `Mensagem — ${entry.memberName}`,
+                                  subtitle: entry.label,
+                                  templates,
+                                  initialTemplateId: overdue ? 'overdue' : 'reminder',
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Share2 className="w-3 h-3" />
+                            {entry.status === 'paid' ? 'Recibo' : 'Cobrar'}
+                          </button>
+                        )}
                         {isAdminView && entry.status !== 'paid' && (
                           <button
+                            type="button"
                             onClick={() =>
                               onMarkPaid(
                                 entry,
@@ -674,6 +888,27 @@ export function LedgerView({
           </div>
         </form>
       </Modal>
+
+      <PixQrModal
+        open={Boolean(pixTarget)}
+        pix={caixinha.officialPix}
+        defaultAmount={pixTarget?.amount}
+        description={pixTarget?.entry.label}
+        txid={pixTarget?.entry.id.slice(0, 20)}
+        onClose={() => setPixTarget(null)}
+        onNotify={onNotify}
+      />
+
+      <ShareMessageModal
+        open={shareState.open}
+        title={shareState.title}
+        subtitle={shareState.subtitle}
+        initialText={shareState.initialText}
+        templates={shareState.templates}
+        initialTemplateId={shareState.initialTemplateId}
+        onClose={() => setShareState((prev) => ({ ...prev, open: false }))}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

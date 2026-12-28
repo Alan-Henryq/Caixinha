@@ -301,6 +301,7 @@ export async function updateCaixinha(
     status: CaixinhaStatus;
     rules: CaixinhaRules;
     officialPix: OfficialPix;
+    notice: NonNullable<Caixinha['notice']>;
     adminPermissions: AdminPermissions;
     adminEmails: string[];
     adminUids: string[];

@@ -15,6 +15,15 @@ import {
   PixKeyType,
 } from '../types';
 import { formatCaixinhaLabel, PIX_TYPE_LABELS } from '../lib/finance';
+import {
+  formatPersonName,
+  formatPhoneBR,
+  formatPixKey,
+  getPixPlaceholder,
+  normalizePersonName,
+  validatePhoneField,
+  validatePixKey,
+} from '../lib/formatters';
 import { ConfirmModal, Modal } from './Modal';
 
 export function JoinRequestsPanel({
@@ -98,6 +107,7 @@ export function JoinRequestsPanel({
   const [notes, setNotes] = useState('');
   const [generateSchedule, setGenerateSchedule] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
 
   // Reject modal state
   const [rejecting, setRejecting] = useState<JoinRequest | null>(null);
@@ -116,20 +126,23 @@ export function JoinRequestsPanel({
   const pendingCount = requests.filter((r) => r.status === 'pending').length;
 
   function openForm(r: JoinRequest, mode: 'edit' | 'approve') {
+    const p1Type = r.pix1Type || 'cpf';
+    const p2Type = r.pix2Type || '';
     setSelected(r);
     setModalMode(mode);
-    setName(r.name);
-    setPhone(r.phone || '');
+    setName(formatPersonName(r.name));
+    setPhone(formatPhoneBR(r.phone || ''));
     setRole('member');
     setQuotas(r.requestedQuotas || 1);
-    setPix1Type(r.pix1Type || 'cpf');
-    setPix1Key(r.pix1Key || '');
+    setPix1Type(p1Type);
+    setPix1Key(formatPixKey(r.pix1Key || '', p1Type));
     setPix1Bank(r.pix1Bank || '');
-    setPix2Type(r.pix2Type || '');
-    setPix2Key(r.pix2Key || '');
+    setPix2Type(p2Type);
+    setPix2Key(p2Type ? formatPixKey(r.pix2Key || '', p2Type) : r.pix2Key || '');
     setPix2Bank(r.pix2Bank || '');
     setNotes(r.notes || '');
     setGenerateSchedule(true);
+    setFormError('');
   }
 
   function resolveTargetCaixinha(r: JoinRequest): Caixinha | null {
@@ -145,12 +158,39 @@ export function JoinRequestsPanel({
 
   async function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!selected || !modalMode || !name.trim()) return;
+    if (!selected || !modalMode) return;
+    setFormError('');
+
+    const cleanName = normalizePersonName(name);
+    if (cleanName.length < 2) {
+      setFormError('Informe o nome completo.');
+      return;
+    }
+    const phoneErr = validatePhoneField(phone);
+    if (phoneErr) {
+      setFormError(phoneErr);
+      return;
+    }
+    const pix1Err = validatePixKey(pix1Key, pix1Type, 'PIX 1');
+    if (pix1Err) {
+      setFormError(pix1Err);
+      return;
+    }
+    if (pix2Key.trim() && !pix2Type) {
+      setFormError('PIX 2: selecione o tipo da chave secundária.');
+      return;
+    }
+    const pix2Err = validatePixKey(pix2Key, pix2Type, 'PIX 2');
+    if (pix2Err) {
+      setFormError(pix2Err);
+      return;
+    }
+
     setSaving(true);
     try {
       if (modalMode === 'edit') {
         await onEditRequest(selected.id, {
-          name: name.trim(),
+          name: cleanName,
           phone: phone.trim(),
           requestedQuotas: Math.max(1, Math.min(50, quotas)),
           pix1Type,
@@ -165,7 +205,7 @@ export function JoinRequestsPanel({
         const target = resolveTargetCaixinha(selected);
         if (!target) return;
         await onApproveRequest(target, selected, {
-          name: name.trim(),
+          name: cleanName,
           phone: phone.trim(),
           role: isMaster ? role : 'member',
           quotas: Math.max(1, Math.min(50, quotas)),
@@ -442,7 +482,12 @@ export function JoinRequestsPanel({
         }
         maxWidth="max-w-xl"
       >
-        <form onSubmit={handleFormSubmit} className="space-y-4">
+        <form onSubmit={handleFormSubmit} noValidate className="space-y-4">
+          {formError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -452,7 +497,8 @@ export function JoinRequestsPanel({
                 type="text"
                 required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setName(formatPersonName(e.target.value))}
+                placeholder="Nome e sobrenome"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -461,10 +507,12 @@ export function JoinRequestsPanel({
                 Telefone / WhatsApp
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPhone(formatPhoneBR(e.target.value))}
+                placeholder="(91) 90000-0000"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
             <div>
@@ -505,7 +553,11 @@ export function JoinRequestsPanel({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={pix1Type}
-                onChange={(e) => setPix1Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix1Type(next);
+                  setPix1Key((prev) => formatPixKey(prev, next));
+                }}
                 className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="cpf">CPF / CNPJ</option>
@@ -515,9 +567,9 @@ export function JoinRequestsPanel({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX principal"
+                placeholder={getPixPlaceholder(pix1Type)}
                 value={pix1Key}
-                onChange={(e) => setPix1Key(e.target.value)}
+                onChange={(e) => setPix1Key(formatPixKey(e.target.value, pix1Type))}
                 className="px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
@@ -535,7 +587,11 @@ export function JoinRequestsPanel({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={pix2Type}
-                onChange={(e) => setPix2Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix2Type(next);
+                  setPix2Key((prev) => (next ? formatPixKey(prev, next) : ''));
+                }}
                 className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="">Não informar</option>
@@ -546,17 +602,19 @@ export function JoinRequestsPanel({
               </select>
               <input
                 type="text"
-                placeholder="Chave PIX alternativa"
+                disabled={!pix2Type}
+                placeholder={pix2Type ? getPixPlaceholder(pix2Type) : 'Selecione o tipo'}
                 value={pix2Key}
-                onChange={(e) => setPix2Key(e.target.value)}
-                className="px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPix2Key(formatPixKey(e.target.value, pix2Type))}
+                className="px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
               <input
                 type="text"
+                disabled={!pix2Type}
                 placeholder="Banco"
                 value={pix2Bank}
                 onChange={(e) => setPix2Bank(e.target.value)}
-                className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
             </div>
           </div>

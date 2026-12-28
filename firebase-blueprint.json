@@ -37,6 +37,15 @@
         "adminPermissions": { "type": "object" },
         "rules": { "type": "object" },
         "officialPix": { "type": "object" },
+        "notice": {
+          "type": "object",
+          "properties": {
+            "text": { "type": "string", "maxLength": 600 },
+            "updatedAt": { "type": "string", "maxLength": 40 },
+            "updatedByName": { "type": "string", "maxLength": 120 }
+          },
+          "required": ["text", "updatedAt", "updatedByName"]
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

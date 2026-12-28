@@ -26,6 +26,7 @@ import {
   AppSection,
   Caixinha,
   CaixinhaDirectoryItem,
+  CaixinhaNotice,
   JoinRequest,
   LedgerEntry,
   Loan,
@@ -104,6 +105,9 @@ import { AboutView } from './components/AboutView';
 import { EmailVerificationView } from './components/EmailVerificationView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { SimulatorModal } from './components/SimulatorModal';
+import { InviteLinkModal } from './components/InviteLinkModal';
+import { consumeSharedReceipt, readSharedReceiptFlagFromUrl } from './lib/sharedReceipt';
 
 function MainApp() {
   const [darkMode, setDarkMode] = useState(() => {
@@ -140,7 +144,36 @@ function MainApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [uploadEntry, setUploadEntry] = useState<LedgerEntry | null>(null);
+  const [pendingSharedFile, setPendingSharedFile] = useState<File | null>(null);
+  const [sharedModalOpen, setSharedModalOpen] = useState(false);
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [invitedCaixinhaId, setInvitedCaixinhaId] = useState<string>(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('convite')?.trim() || '';
+      if (fromUrl) {
+        localStorage.setItem('cf_invite_caixinha', fromUrl);
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+        return fromUrl;
+      }
+      return localStorage.getItem('cf_invite_caixinha') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [inviteAutoRouted, setInviteAutoRouted] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const handleClearInvite = useCallback(() => {
+    setInvitedCaixinhaId('');
+    setInviteAutoRouted(true);
+    try {
+      localStorage.removeItem('cf_invite_caixinha');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const notify = useCallback((text: string, type: 'success' | 'error' = 'success') => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -164,6 +197,31 @@ function MainApp() {
   useEffect(() => {
     testConnection();
   }, []);
+
+  // Check if app was opened via Android Web Share Target with a receipt file
+  useEffect(() => {
+    let active = true;
+    const flag = readSharedReceiptFlagFromUrl();
+    if (flag === 'vazio') {
+      notify(
+        'Nenhum arquivo encontrado no compartilhamento. Compartilhe a imagem ou PDF do comprovante.',
+        'error'
+      );
+      return;
+    }
+    if (flag === 'erro') {
+      notify('Não foi possível ler o arquivo compartilhado. Anexe diretamente pelo app.', 'error');
+      return;
+    }
+    consumeSharedReceipt().then((file) => {
+      if (!active || !file) return;
+      setPendingSharedFile(file);
+      notify('Comprovante recebido! Abra a caixinha para escolher o lançamento.');
+    });
+    return () => {
+      active = false;
+    };
+  }, [notify]);
 
   // Auth listener
   useEffect(() => {
@@ -189,6 +247,37 @@ function MainApp() {
 
   const userEmail = (firebaseUser?.email || '').toLowerCase();
   const isMaster = userEmail === MASTER_EMAIL;
+
+  // Auto-direcionar quem abriu link de convite (?convite=<id>) para o pré-cadastro
+  useEffect(() => {
+    if (!firebaseUser || !emailVerified || !profile || !invitedCaixinhaId || inviteAutoRouted) {
+      return;
+    }
+    if (isMaster) {
+      handleClearInvite();
+      return;
+    }
+    if (caixinhas.some((c) => c.id === invitedCaixinhaId)) {
+      setActiveCaixinhaId(invitedCaixinhaId);
+      setSection('dashboard');
+      handleClearInvite();
+      return;
+    }
+    if (caixinhaDirectory.some((c) => c.id === invitedCaixinhaId)) {
+      setSection('pre_register');
+      setInviteAutoRouted(true);
+    }
+  }, [
+    firebaseUser,
+    emailVerified,
+    profile,
+    invitedCaixinhaId,
+    inviteAutoRouted,
+    isMaster,
+    caixinhas,
+    caixinhaDirectory,
+    handleClearInvite,
+  ]);
 
   const activeCaixinha = useMemo(
     () => caixinhas.find((c) => c.id === activeCaixinhaId) || caixinhas[0] || null,
@@ -824,6 +913,17 @@ function MainApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {activeCaixinha && section !== 'home' && (
+              <button
+                type="button"
+                onClick={() => setSimulatorOpen(true)}
+                title="Abrir simulador rápido"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Simulador</span>
+              </button>
+            )}
             <PWAInstallButton />
             {isMaster && (
               <button
@@ -838,6 +938,49 @@ function MainApp() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1360px] w-full mx-auto">
+          {pendingSharedFile && !sharedModalOpen && (
+            <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/40 text-xs text-teal-900 dark:text-teal-200">
+              <span>
+                <strong>Comprovante recebido:</strong> {pendingSharedFile.name}.{' '}
+                {section === 'home'
+                  ? 'Abra a caixinha desejada para vincular ao lançamento.'
+                  : 'Toque em Vincular para enviar para conferência.'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeCaixinha && section !== 'home' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const hasOpen = ledger.some(
+                        (e) => e.status !== 'paid' && e.status !== 'in_review'
+                      );
+                      if (!hasOpen) {
+                        notify(
+                          'Não há lançamentos em aberto nesta caixinha para vincular o comprovante.',
+                          'error'
+                        );
+                        return;
+                      }
+                      setSharedModalOpen(true);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                  >
+                    Vincular agora
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingSharedFile(null);
+                    setSharedModalOpen(false);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-teal-200 dark:border-teal-800 hover:bg-white/60 dark:hover:bg-slate-900/60 cursor-pointer"
+                >
+                  Descartar
+                </button>
+              </div>
+            </div>
+          )}
           {section === 'home' ? (
             <HomeView
               profile={profile}
@@ -877,6 +1020,8 @@ function MainApp() {
                 profile={profile}
                 directory={caixinhaDirectory}
                 myRequests={myJoinRequests}
+                invitedCaixinhaId={invitedCaixinhaId}
+                onClearInvite={handleClearInvite}
                 onSubmit={async (input) => {
                   try {
                     await createJoinRequest({
@@ -970,6 +1115,7 @@ function MainApp() {
                   caixinha={activeCaixinha}
                   isAdminView={isAdminOfActive}
                   canEditPix={canEditPix}
+                  authorName={profile.displayName || userEmail}
                   currentMember={currentMember}
                   members={members}
                   ledger={ledger}
@@ -978,6 +1124,17 @@ function MainApp() {
                   receipts={receipts}
                   onNavigate={setSection}
                   onEditPix={() => setSection('settings')}
+                  onOpenSimulator={() => setSimulatorOpen(true)}
+                  onOpenInvite={isAdminOfActive ? () => setInviteModalOpen(true) : undefined}
+                  onSaveNotice={async (notice: CaixinhaNotice) => {
+                    try {
+                      await updateCaixinha(activeCaixinha.id, { notice });
+                      notify(notice.text ? 'Aviso publicado no quadro.' : 'Aviso removido.');
+                      await refreshCaixinhas(activeCaixinha.id);
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
                   onUploadReceiptForEntry={(entry) => setUploadEntry(entry)}
                   onNotify={(msg) => notify(msg)}
                 />
@@ -1066,6 +1223,7 @@ function MainApp() {
                   members={members}
                   ledger={ledger}
                   onUploadReceipt={(entry) => setUploadEntry(entry)}
+                  onNotify={(msg) => notify(msg)}
                   onMarkPaid={async (entry, amount, paidDate) => {
                     try {
                       await markLedgerEntryPaid(activeCaixinha.id, entry, amount, paidDate);
@@ -1129,6 +1287,7 @@ function MainApp() {
                   members={members}
                   loans={loans}
                   schedules={schedules}
+                  onOpenSimulator={() => setSimulatorOpen(true)}
                   onCreateLoan={async (member, input) => {
                     try {
                       await createLoan(activeCaixinha, member, input);
@@ -1222,6 +1381,7 @@ function MainApp() {
                   ledger={ledger}
                   loans={loans}
                   raffles={raffles}
+                  onOpenSimulator={() => setSimulatorOpen(true)}
                   onNotify={(msg) => notify(msg)}
                   onCloseCycle={async () => {
                     try {
@@ -1391,6 +1551,8 @@ function MainApp() {
                   profile={profile}
                   directory={caixinhaDirectory}
                   myRequests={myJoinRequests}
+                  invitedCaixinhaId={invitedCaixinhaId}
+                  onClearInvite={handleClearInvite}
                   onSubmit={async (input) => {
                     try {
                       await createJoinRequest({
@@ -1442,18 +1604,46 @@ function MainApp() {
       />
 
       {activeCaixinha && (
-        <UploadReceiptModal
-          open={Boolean(uploadEntry)}
-          entry={uploadEntry}
-          caixinha={activeCaixinha}
-          onClose={() => setUploadEntry(null)}
-          onNotify={(msg) => notify(msg)}
-          onSubmit={async (entry, input) => {
-            await submitPaymentReceipt(activeCaixinha.id, entry, input);
-            notify('Comprovante enviado para conferência!');
-            await refreshActiveData();
-          }}
-        />
+        <>
+          <UploadReceiptModal
+            open={Boolean(uploadEntry) || sharedModalOpen}
+            entry={uploadEntry}
+            availableEntries={ledger.filter((e) => e.status !== 'paid' && e.status !== 'in_review')}
+            initialFile={sharedModalOpen && !uploadEntry ? pendingSharedFile : null}
+            caixinha={activeCaixinha}
+            onClose={() => {
+              setUploadEntry(null);
+              if (sharedModalOpen) {
+                setSharedModalOpen(false);
+                setPendingSharedFile(null);
+              }
+            }}
+            onNotify={(msg) => notify(msg)}
+            onSubmit={async (entry, input) => {
+              await submitPaymentReceipt(activeCaixinha.id, entry, input);
+              setPendingSharedFile(null);
+              setSharedModalOpen(false);
+              notify('Comprovante enviado para conferência!');
+              await refreshActiveData();
+            }}
+          />
+          <SimulatorModal
+            open={simulatorOpen}
+            caixinha={activeCaixinha}
+            members={members}
+            ledger={ledger}
+            loans={loans}
+            raffles={raffles}
+            defaultTab={section === 'closing' ? 'closing' : 'loan'}
+            onClose={() => setSimulatorOpen(false)}
+          />
+          <InviteLinkModal
+            open={inviteModalOpen}
+            caixinha={activeCaixinha}
+            onClose={() => setInviteModalOpen(false)}
+            onNotify={(msg) => notify(msg)}
+          />
+        </>
       )}
 
       <ToastContainer

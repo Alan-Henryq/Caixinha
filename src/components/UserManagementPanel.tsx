@@ -19,6 +19,15 @@ import {
   UserProfile,
 } from '../types';
 import { copyToClipboard, formatCaixinhaLabel, normalizeEmail, PIX_TYPE_LABELS } from '../lib/finance';
+import {
+  formatPersonName,
+  formatPhoneBR,
+  formatPixKey,
+  getPixPlaceholder,
+  normalizePersonName,
+  validatePhoneField,
+  validatePixKey,
+} from '../lib/formatters';
 import { ConfirmModal, Modal } from './Modal';
 
 type UserFilter = 'all' | 'active_member' | 'admin' | 'unlinked' | 'disabled';
@@ -117,6 +126,7 @@ export function UserManagementPanel({
   const [linkQuotas, setLinkQuotas] = useState(1);
   const [linkRole, setLinkRole] = useState<MemberRole>('member');
   const [linkGenerateSchedule, setLinkGenerateSchedule] = useState(true);
+  const [formError, setFormError] = useState('');
 
   const caixinhaMap = useMemo(() => {
     const map = new Map<string, Caixinha>();
@@ -258,24 +268,58 @@ export function UserManagementPanel({
   }, [editingRow, activeCaixinhas]);
 
   function openEdit(u: UserProfile) {
+    const p1Type = u.pix1Type || '';
+    const p2Type = u.pix2Type || '';
     setEditingUser(u);
-    setDisplayName(u.displayName || '');
-    setPhone(u.phone || '');
-    setPix1Type(u.pix1Type || '');
-    setPix1Key(u.pix1Key || '');
+    setDisplayName(formatPersonName(u.displayName || ''));
+    setPhone(formatPhoneBR(u.phone || ''));
+    setPix1Type(p1Type);
+    setPix1Key(p1Type ? formatPixKey(u.pix1Key || '', p1Type) : u.pix1Key || '');
     setPix1Bank(u.pix1Bank || '');
-    setPix2Type(u.pix2Type || '');
-    setPix2Key(u.pix2Key || '');
+    setPix2Type(p2Type);
+    setPix2Key(p2Type ? formatPixKey(u.pix2Key || '', p2Type) : u.pix2Key || '');
     setPix2Bank(u.pix2Bank || '');
     setLinkCaixinhaId('');
     setLinkQuotas(1);
     setLinkRole('member');
     setLinkGenerateSchedule(true);
+    setFormError('');
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
-    if (!editingUser || !displayName.trim()) return;
+    if (!editingUser) return;
+    setFormError('');
+
+    const cleanName = normalizePersonName(displayName);
+    if (cleanName.length < 2) {
+      setFormError('Informe o nome completo.');
+      return;
+    }
+    const phoneErr = validatePhoneField(phone);
+    if (phoneErr) {
+      setFormError(phoneErr);
+      return;
+    }
+    if (pix1Key.trim() && !pix1Type) {
+      setFormError('PIX 1: selecione o tipo da chave principal.');
+      return;
+    }
+    const pix1Err = validatePixKey(pix1Key, pix1Type, 'PIX 1');
+    if (pix1Err) {
+      setFormError(pix1Err);
+      return;
+    }
+    if (pix2Key.trim() && !pix2Type) {
+      setFormError('PIX 2: selecione o tipo da chave secundária.');
+      return;
+    }
+    const pix2Err = validatePixKey(pix2Key, pix2Type, 'PIX 2');
+    if (pix2Err) {
+      setFormError(pix2Err);
+      return;
+    }
+
     setSaving(true);
     try {
       const targetCaixinha = linkCaixinhaId
@@ -284,7 +328,7 @@ export function UserManagementPanel({
       await onUpdateUserProfile(
         editingUser,
         {
-          displayName: displayName.trim(),
+          displayName: cleanName,
           phone: phone.trim(),
           pix1Type,
           pix1Key: pix1Key.trim(),
@@ -699,10 +743,16 @@ export function UserManagementPanel({
         subtitle={editingUser?.email}
         maxWidth="max-w-lg"
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4">
+        <form onSubmit={handleSaveEdit} noValidate className="space-y-4">
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Altera apenas o cadastro global usado em futuros pré-cadastros. Registros, pagamentos e cálculos das caixinhas ativas ou encerradas não são alterados.
           </p>
+
+          {formError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {formError}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="sm:col-span-2">
@@ -713,7 +763,8 @@ export function UserManagementPanel({
                 type="text"
                 required
                 value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                onChange={(e) => setDisplayName(formatPersonName(e.target.value))}
+                placeholder="Nome e sobrenome"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -733,11 +784,12 @@ export function UserManagementPanel({
                 Telefone / WhatsApp
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="(00) 00000-0000"
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPhone(formatPhoneBR(e.target.value))}
+                placeholder="(91) 90000-0000"
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
           </div>
@@ -749,7 +801,11 @@ export function UserManagementPanel({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={pix1Type}
-                onChange={(e) => setPix1Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix1Type(next);
+                  setPix1Key((prev) => (next ? formatPixKey(prev, next) : ''));
+                }}
                 className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 {PIX_OPTIONS.map(([val, lbl]) => (
@@ -760,17 +816,19 @@ export function UserManagementPanel({
               </select>
               <input
                 type="text"
+                disabled={!pix1Type}
                 value={pix1Key}
-                onChange={(e) => setPix1Key(e.target.value)}
-                placeholder="Chave PIX 1"
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPix1Key(formatPixKey(e.target.value, pix1Type))}
+                placeholder={pix1Type ? getPixPlaceholder(pix1Type) : 'Selecione o tipo'}
+                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
               <input
                 type="text"
+                disabled={!pix1Type}
                 value={pix1Bank}
                 onChange={(e) => setPix1Bank(e.target.value)}
                 placeholder="Banco"
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
             </div>
 
@@ -780,7 +838,11 @@ export function UserManagementPanel({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 value={pix2Type}
-                onChange={(e) => setPix2Type(e.target.value as PixKeyType)}
+                onChange={(e) => {
+                  const next = e.target.value as PixKeyType;
+                  setPix2Type(next);
+                  setPix2Key((prev) => (next ? formatPixKey(prev, next) : ''));
+                }}
                 className="px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 {PIX_OPTIONS.map(([val, lbl]) => (
@@ -791,17 +853,19 @@ export function UserManagementPanel({
               </select>
               <input
                 type="text"
+                disabled={!pix2Type}
                 value={pix2Key}
-                onChange={(e) => setPix2Key(e.target.value)}
-                placeholder="Chave PIX 2"
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setPix2Key(formatPixKey(e.target.value, pix2Type))}
+                placeholder={pix2Type ? getPixPlaceholder(pix2Type) : 'Selecione o tipo'}
+                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
               <input
                 type="text"
+                disabled={!pix2Type}
                 value={pix2Bank}
                 onChange={(e) => setPix2Bank(e.target.value)}
                 placeholder="Banco"
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
               />
             </div>
           </div>

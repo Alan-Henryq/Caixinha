@@ -9,6 +9,12 @@ import {
 } from 'firebase/auth';
 import { Eye, EyeOff, Loader2, Moon, Sun, Wallet } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import {
+  formatPersonName,
+  normalizeEmailInput,
+  normalizePersonName,
+  validateEmailField,
+} from '../lib/formatters';
 import { PWAInstallButton } from './PWAInstallButton';
 
 type AuthMode = 'login' | 'register' | 'reset';
@@ -85,9 +91,10 @@ export function LoginView({
     setError('');
     setInfo('');
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      setError('Informe seu e-mail.');
+    const cleanEmail = normalizeEmailInput(email);
+    const emailErr = validateEmailField(cleanEmail, true);
+    if (emailErr) {
+      setError(emailErr);
       return;
     }
 
@@ -106,7 +113,8 @@ export function LoginView({
     }
 
     if (mode === 'register') {
-      if (name.trim().length < 2) {
+      const cleanName = normalizePersonName(name);
+      if (cleanName.length < 2) {
         setError('Informe seu nome completo.');
         return;
       }
@@ -122,7 +130,7 @@ export function LoginView({
       setLoading(true);
       try {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        await updateProfile(cred.user, { displayName: name.trim().slice(0, 120) });
+        await updateProfile(cred.user, { displayName: cleanName.slice(0, 120) });
         try {
           await sendEmailVerification(cred.user);
         } catch {
@@ -243,7 +251,7 @@ export function LoginView({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-3.5">
+            <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
               {mode === 'register' && (
                 <div>
                   <label
@@ -258,8 +266,8 @@ export function LoginView({
                     required
                     autoComplete="name"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Seu nome"
+                    onChange={(e) => setName(formatPersonName(e.target.value))}
+                    placeholder="Seu nome e sobrenome"
                     className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
                   />
                 </div>
@@ -278,7 +286,7 @@ export function LoginView({
                   required
                   autoComplete="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => setEmail(normalizeEmailInput(e.target.value))}
                   placeholder="seuemail@exemplo.com"
                   className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
                 />

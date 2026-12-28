@@ -220,6 +220,15 @@ service cloud.firestore {
         r.raffleAmount is number && r.raffleAmount >= 0 && r.raffleAmount <= 100000;
     }
 
+    function isValidNotice(n) {
+      return n is map &&
+        n.keys().hasAll(['text', 'updatedAt', 'updatedByName']) &&
+        n.keys().hasOnly(['text', 'updatedAt', 'updatedByName']) &&
+        n.text is string && n.text.size() <= 600 &&
+        n.updatedAt is string && n.updatedAt.size() <= 40 &&
+        n.updatedByName is string && n.updatedByName.size() <= 120;
+    }
+
     function isValidCaixinha(data) {
       return data.keys().hasAll([
           'name', 'year', 'status', 'createdBy',
@@ -229,7 +238,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'name', 'year', 'status', 'createdBy',
           'adminUids', 'adminEmails', 'adminPermissions',
-          'rules', 'officialPix', 'createdAt', 'updatedAt'
+          'rules', 'officialPix', 'notice', 'createdAt', 'updatedAt'
         ]) &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         data.year is number && data.year >= 2020 && data.year <= 2100 &&
@@ -242,6 +251,7 @@ service cloud.firestore {
         isValidAdminPermissions(data.adminPermissions) &&
         isValidRulesMap(data.rules) &&
         isValidOfficialPix(data.officialPix) &&
+        (!('notice' in data) || isValidNotice(data.notice)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -616,7 +626,8 @@ service cloud.firestore {
                 existing().adminPermissions.canEditPix == true &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['name', 'year', 'rules', 'officialPix', 'updatedAt'])) ||
               (existing().adminPermissions.canCloseCycle == true &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['notice', 'updatedAt'])
             )
           )
         );

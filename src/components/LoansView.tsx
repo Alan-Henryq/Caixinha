@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CalendarClock, Plus } from 'lucide-react';
+import { Calculator, CalendarClock, Plus } from 'lucide-react';
 import { Caixinha, Loan, LoanSchedule, Member } from '../types';
 import {
   calculateFirstInterestDueDate,
@@ -11,6 +11,12 @@ import {
   todayISO,
 } from '../lib/finance';
 import { Modal } from './Modal';
+import {
+  formatPersonName,
+  formatPhoneBR,
+  normalizePersonName,
+  validatePhoneField,
+} from '../lib/formatters';
 
 export function LoansView({
   caixinha,
@@ -25,6 +31,7 @@ export function LoansView({
   onCreateSchedule,
   onCancelSchedule,
   onConvertSchedule,
+  onOpenSimulator,
 }: {
   caixinha: Caixinha;
   isAdminView: boolean;
@@ -51,6 +58,7 @@ export function LoansView({
   ) => Promise<void>;
   onCancelSchedule: (schedule: LoanSchedule, member: Member, convertToLoan: boolean) => Promise<void>;
   onConvertSchedule: (schedule: LoanSchedule, member: Member) => Promise<void>;
+  onOpenSimulator?: () => void;
 }) {
   const [tab, setTab] = useState<'loans' | 'schedules'>('loans');
   const [loanModal, setLoanModal] = useState(false);
@@ -72,6 +80,7 @@ export function LoansView({
   const [loanDate, setLoanDate] = useState(todayISO());
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [loanError, setLoanError] = useState('');
 
   // Schedule form
   const [schMemberId, setSchMemberId] = useState('');
@@ -93,13 +102,31 @@ export function LoansView({
 
   async function handleLoanSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedMember || amount <= 0) return;
+    setLoanError('');
+    if (!selectedMember) return;
+    if (amount <= 0) {
+      setLoanError('Informe um valor válido para o empréstimo.');
+      return;
+    }
+    const cleanThirdPartyName =
+      borrowerType === 'third_party' ? normalizePersonName(thirdPartyName) : '';
+    if (borrowerType === 'third_party') {
+      if (cleanThirdPartyName.length < 2) {
+        setLoanError('Informe o nome completo do terceiro.');
+        return;
+      }
+      const phoneErr = validatePhoneField(thirdPartyPhone);
+      if (phoneErr) {
+        setLoanError(phoneErr);
+        return;
+      }
+    }
     setSaving(true);
     try {
       await onCreateLoan(selectedMember, {
         borrowerType,
-        thirdPartyName,
-        thirdPartyPhone,
+        thirdPartyName: cleanThirdPartyName,
+        thirdPartyPhone: borrowerType === 'third_party' ? thirdPartyPhone.trim() : '',
         principalAmount: amount,
         loanDate,
         notes,
@@ -148,7 +175,17 @@ export function LoansView({
               : ''}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenSimulator && (
+            <button
+              type="button"
+              onClick={onOpenSimulator}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              <Calculator className="w-4 h-4" />
+              Simulador
+            </button>
+          )}
           {(isAdminView || currentMember) && (
             <button
               onClick={() => {
@@ -165,6 +202,7 @@ export function LoansView({
             <button
               onClick={() => {
                 setMemberId(activeMembers[0]?.id || '');
+                setLoanError('');
                 setLoanModal(true);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white whitespace-nowrap cursor-pointer"
@@ -380,7 +418,12 @@ export function LoansView({
         title="Registrar empréstimo"
         subtitle="O 1º vencimento de juros é calculado automaticamente pela regra de corte."
       >
-        <form onSubmit={handleLoanSubmit} className="space-y-4">
+        <form onSubmit={handleLoanSubmit} noValidate className="space-y-4">
+          {loanError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {loanError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Cotista responsável
@@ -405,7 +448,10 @@ export function LoansView({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setBorrowerType('member')}
+                onClick={() => {
+                  setBorrowerType('member');
+                  setLoanError('');
+                }}
                 className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
                   borrowerType === 'member'
                     ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
@@ -416,7 +462,10 @@ export function LoansView({
               </button>
               <button
                 type="button"
-                onClick={() => setBorrowerType('third_party')}
+                onClick={() => {
+                  setBorrowerType('third_party');
+                  setLoanError('');
+                }}
                 className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
                   borrowerType === 'third_party'
                     ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
@@ -429,21 +478,22 @@ export function LoansView({
           )}
 
           {borrowerType === 'third_party' && (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
                 type="text"
                 required
                 placeholder="Nome do terceiro *"
                 value={thirdPartyName}
-                onChange={(e) => setThirdPartyName(e.target.value)}
+                onChange={(e) => setThirdPartyName(formatPersonName(e.target.value))}
                 className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
-                type="text"
-                placeholder="Telefone do terceiro"
+                type="tel"
+                inputMode="tel"
+                placeholder="(91) 90000-0000"
                 value={thirdPartyPhone}
-                onChange={(e) => setThirdPartyPhone(e.target.value)}
-                className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                onChange={(e) => setThirdPartyPhone(formatPhoneBR(e.target.value))}
+                className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
           )}
