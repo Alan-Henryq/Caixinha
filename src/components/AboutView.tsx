@@ -6,7 +6,6 @@ import {
   ShieldCheck,
   Smartphone,
   Users,
-  Wallet,
 } from 'lucide-react';
 import { MASTER_EMAIL } from '../lib/firebase';
 
@@ -145,9 +144,11 @@ export function AboutView() {
       {/* Créditos e informações do sistema */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">
         <div className="flex items-center gap-3 mb-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-          <div className="w-9 h-9 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
-            <Wallet className="w-4 h-4" />
-          </div>
+          <img
+            src="/pwa-192x192.png"
+            alt="Caixinha Fácil"
+            className="w-9 h-9 rounded-lg object-cover shrink-0"
+          />
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">Caixinha Fácil</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">

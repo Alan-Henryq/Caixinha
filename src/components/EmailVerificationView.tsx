@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { sendEmailVerification, signOut, User } from 'firebase/auth';
-import { Loader2, LogOut, MailCheck, RefreshCw, Send, Wallet } from 'lucide-react';
+import { Loader2, LogOut, MailCheck, RefreshCw, Send } from 'lucide-react';
 import { auth } from '../lib/firebase';
 
 export function EmailVerificationView({
@@ -58,9 +58,11 @@ export function EmailVerificationView({
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="flex items-center justify-between px-5 sm:px-8 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
-            <Wallet className="w-4 h-4" />
-          </div>
+          <img
+            src="/pwa-192x192.png"
+            alt="Caixinha Fácil"
+            className="w-7 h-7 rounded-lg object-cover shrink-0"
+          />
           <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
             Caixinha Fácil
           </span>

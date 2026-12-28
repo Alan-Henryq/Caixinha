@@ -7,7 +7,6 @@ import {
   Plus,
   ShieldCheck,
   UserPlus,
-  Wallet,
 } from 'lucide-react';
 import {
   AppSection,
@@ -392,11 +391,7 @@ export function HomeView({
               className="min-h-[168px] p-5 rounded-xl border-2 border-dashed border-slate-200 dark:border-slate-800 hover:border-teal-600 dark:hover:border-teal-500 bg-transparent hover:bg-teal-50/40 dark:hover:bg-teal-950/20 transition-colors flex flex-col items-center justify-center gap-2 text-slate-500 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-400 cursor-pointer"
             >
               <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
-                {caixinhas.length === 0 ? (
-                  <Wallet className="w-5 h-5" />
-                ) : (
-                  <UserPlus className="w-5 h-5" />
-                )}
+                <UserPlus className="w-5 h-5" />
               </div>
               <span className="text-sm font-semibold">
                 {caixinhas.length === 0 ? 'Fazer pré-cadastro' : 'Entrar em outra caixinha'}

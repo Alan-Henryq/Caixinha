@@ -19,7 +19,6 @@ import {
   Ticket,
   UserPlus,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -689,9 +688,11 @@ function MainApp() {
           onClick={() => setSection('home')}
           className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
         >
-          <div className="w-8 h-8 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
-            <Wallet className="w-4 h-4" />
-          </div>
+          <img
+            src="/pwa-192x192.png"
+            alt="Caixinha Fácil"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-xs"
+          />
           <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
             Caixinha Fácil
           </span>
@@ -796,7 +797,14 @@ function MainApp() {
           />
           <aside className="relative z-10 w-72 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full">
             <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <span className="font-bold text-slate-900 dark:text-white">Caixinha Fácil</span>
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/pwa-192x192.png"
+                  alt="Caixinha Fácil"
+                  className="w-7 h-7 rounded-lg object-cover shrink-0"
+                />
+                <span className="font-bold text-slate-900 dark:text-white">Caixinha Fácil</span>
+              </div>
               <button
                 onClick={() => setMobileMenuOpen(false)}
                 className="p-1.5 rounded-lg text-slate-500"
@@ -1070,9 +1078,11 @@ function MainApp() {
               </div>
             ) : (
               <div className="max-w-xl mx-auto mt-10 p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center">
-                <div className="w-12 h-12 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto mb-4">
-                  <Wallet className="w-6 h-6" />
-                </div>
+                <img
+                  src="/pwa-192x192.png"
+                  alt="Caixinha Fácil"
+                  className="w-12 h-12 rounded-xl object-cover mx-auto mb-4 shadow-sm"
+                />
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">
                   Crie sua primeira caixinha
                 </h2>

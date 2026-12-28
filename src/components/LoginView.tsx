@@ -7,7 +7,7 @@ import {
   signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
-import { Eye, EyeOff, Loader2, Moon, Sun, Wallet } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Moon, Sun } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import {
   formatPersonName,
@@ -168,9 +168,11 @@ export function LoginView({
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       <header className="flex items-center justify-between gap-4 px-5 sm:px-8 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="flex items-center gap-2.5 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
-            <Wallet className="w-4 h-4" />
-          </div>
+          <img
+            src="/pwa-192x192.png"
+            alt="Caixinha Fácil"
+            className="w-7 h-7 rounded-lg object-cover shrink-0"
+          />
           <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
             Caixinha Fácil
           </span>
