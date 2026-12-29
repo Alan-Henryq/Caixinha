@@ -39,7 +39,12 @@ import {
   UserProfile,
 } from './types';
 import { auth, MASTER_EMAIL, parseFirestoreErrorMessage, testConnection } from './lib/firebase';
-import { formatCaixinhaLabel, getCaixinhaCode } from './lib/finance';
+import {
+  calculateLoanInterestSchedule,
+  computeMinInterestOffsetMap,
+  formatCaixinhaLabel,
+  getCaixinhaCode,
+} from './lib/finance';
 import {
   addCustomLedgerEntry,
   addMemberToCaixinha,
@@ -71,15 +76,18 @@ import {
   markLedgerEntryPaid,
   reassignJoinRequestCaixinha,
   rejectJoinRequest,
+  revertWaivedLedgerEntry,
   reviewReceipt,
   setUserProfileDisabled,
-  settleLoan,
+  submitLoanAmortization,
   submitPaymentReceipt,
+  syncActiveLoansInterestEntries,
   updateCaixinha,
   updateJoinRequestDetails,
   updateMemberInCaixinha,
   updateOwnMemberPix,
   updateUserProfile,
+  waiveLedgerEntry,
 } from './lib/db';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastContainer, ToastMessage } from './components/Toast';
@@ -307,6 +315,18 @@ function MainApp() {
     if (!userEmail) return null;
     return members.find((m) => m.email === userEmail) || null;
   }, [members, userEmail]);
+
+  const availableUploadEntries = useMemo(() => {
+    if (!activeCaixinha) return [];
+    const miMap = computeMinInterestOffsetMap(members, ledger, loans, activeCaixinha.rules);
+    return ledger.filter(
+      (e) =>
+        e.status !== 'paid' &&
+        e.status !== 'in_review' &&
+        e.status !== 'waived' &&
+        !miMap.get(e.id)?.locked
+    );
+  }, [activeCaixinha, members, ledger, loans]);
 
   const perms = activeCaixinha?.adminPermissions;
   const canEditRules = isMaster || Boolean(isAdminOfActive && perms?.canEditRules);
@@ -1230,14 +1250,41 @@ function MainApp() {
                 <LedgerView
                   caixinha={activeCaixinha}
                   isAdminView={isAdminOfActive}
+                  isMaster={isMaster}
                   members={members}
                   ledger={ledger}
+                  loans={loans}
                   onUploadReceipt={(entry) => setUploadEntry(entry)}
                   onNotify={(msg) => notify(msg)}
                   onMarkPaid={async (entry, amount, paidDate) => {
                     try {
                       await markLedgerEntryPaid(activeCaixinha.id, entry, amount, paidDate);
                       notify('Baixa registrada com sucesso.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onWaiveEntry={async (entry, reason) => {
+                    try {
+                      await waiveLedgerEntry(
+                        activeCaixinha.id,
+                        entry,
+                        reason,
+                        firebaseUser.uid,
+                        profile?.displayName || firebaseUser.displayName || firebaseUser.email || 'Administrador'
+                      );
+                      notify('Débito perdoado e registrado para auditoria.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                      throw err;
+                    }
+                  }}
+                  onRevertWaive={async (entry) => {
+                    try {
+                      await revertWaivedLedgerEntry(activeCaixinha.id, entry);
+                      notify('Perdão revertido pelo Master.');
                       await refreshActiveData();
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');
@@ -1257,6 +1304,7 @@ function MainApp() {
                         expectedAmount: input.expectedAmount,
                         paidAmount: input.paidAmount,
                         paidDate: input.paidAmount > 0 ? input.dueDate : '',
+                        loanId: input.loanId,
                       });
                       notify('Lançamento adicionado.');
                       await refreshActiveData();
@@ -1295,22 +1343,67 @@ function MainApp() {
                   canManageLoans={canManageLoans}
                   currentMember={currentMember}
                   members={members}
+                  ledger={ledger}
                   loans={loans}
                   schedules={schedules}
                   onOpenSimulator={() => setSimulatorOpen(true)}
                   onCreateLoan={async (member, input) => {
                     try {
                       await createLoan(activeCaixinha, member, input);
-                      notify('Empréstimo registrado e 1º juros gerado.');
+                      const count = calculateLoanInterestSchedule(
+                        input.loanDate,
+                        activeCaixinha.rules
+                      ).length;
+                      notify(
+                        count > 0
+                          ? `Empréstimo registrado e ${count} parcela${count === 1 ? '' : 's'} de juros gerada${count === 1 ? '' : 's'}.`
+                          : 'Empréstimo registrado (nenhuma parcela de juros antes da data de quitação).'
+                      );
                       await refreshActiveData();
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
                   }}
-                  onSettleLoan={async (loan, amount) => {
+                  onNotify={notify}
+                  onSubmitAmortization={async (loan, input) => {
                     try {
-                      await settleLoan(activeCaixinha.id, loan, amount);
-                      notify('Amortização registrada.');
+                      const res = await submitLoanAmortization(activeCaixinha, loan, input);
+                      if (!res.approved) {
+                        notify(
+                          'Pagamento enviado com comprovante! Aguardando aprovação em Lançamentos e Comprovantes.'
+                        );
+                      } else if (res.settled) {
+                        notify(
+                          res.removedFutureEntries > 0
+                            ? `Empréstimo quitado! ${res.removedFutureEntries} parcela(s) futura(s) de juros removida(s).`
+                            : 'Empréstimo quitado e refletido em Lançamentos!'
+                        );
+                      } else if (res.updatedFutureEntries > 0) {
+                        notify(
+                          `Amortização aprovada! ${res.updatedFutureEntries} parcela(s) futura(s) de juros recalculada(s).`
+                        );
+                      } else {
+                        notify('Amortização aprovada e refletida em Lançamentos.');
+                      }
+                      await refreshActiveData();
+                    } catch (err) {
+                      const msg = parseFirestoreErrorMessage(err);
+                      notify(msg, 'error');
+                      throw new Error(msg);
+                    }
+                  }}
+                  onSyncMissingInterest={async () => {
+                    try {
+                      const created = await syncActiveLoansInterestEntries(
+                        activeCaixinha,
+                        loans,
+                        ledger
+                      );
+                      notify(
+                        created > 0
+                          ? `${created} parcela${created === 1 ? '' : 's'} de juros gerada${created === 1 ? '' : 's'} para empréstimos ativos.`
+                          : 'Todos os empréstimos ativos já estão com os juros completos.'
+                      );
                       await refreshActiveData();
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');
@@ -1618,7 +1711,7 @@ function MainApp() {
           <UploadReceiptModal
             open={Boolean(uploadEntry) || sharedModalOpen}
             entry={uploadEntry}
-            availableEntries={ledger.filter((e) => e.status !== 'paid' && e.status !== 'in_review')}
+            availableEntries={availableUploadEntries}
             initialFile={sharedModalOpen && !uploadEntry ? pendingSharedFile : null}
             caixinha={activeCaixinha}
             onClose={() => {
@@ -1628,7 +1721,7 @@ function MainApp() {
                 setPendingSharedFile(null);
               }
             }}
-            onNotify={(msg) => notify(msg)}
+            onNotify={notify}
             onSubmit={async (entry, input) => {
               await submitPaymentReceipt(activeCaixinha.id, entry, input);
               setPendingSharedFile(null);

@@ -1,17 +1,27 @@
-import { useEffect, useState } from 'react';
-import { ShieldCheck, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, CalendarRange, Lock, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   AdminPermissions,
   Caixinha,
   CaixinhaRules,
+  DEFAULT_FORGIVE_PERMISSIONS,
   JoinRequest,
+  LedgerType,
   MemberRole,
   Membership,
   OfficialPix,
   PixKeyType,
   UserProfile,
 } from '../types';
-import { buildIsoDate, formatCaixinhaLabel, MONTH_SHORT } from '../lib/finance';
+import {
+  buildIsoDate,
+  formatCaixinhaLabel,
+  formatDateBR,
+  getCaixinhaCycleWarnings,
+  MONTH_NAMES,
+  MONTH_SHORT,
+  suggestCycleDates,
+} from '../lib/finance';
 import { ConfirmModal } from './Modal';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 import { UserManagementPanel } from './UserManagementPanel';
@@ -66,14 +76,24 @@ export function SettingsView({
     setFormError('');
   }, [caixinha]);
 
+  const cycleInfo = useMemo(() => getCaixinhaCycleWarnings(year, rules), [year, rules]);
+
   function handleMinIntCountChange(count: number) {
     const safe = Math.max(1, Math.min(12, count));
     const dates: string[] = [];
+    const suggested = suggestCycleDates(year, {
+      ...rules,
+      minInterestInstallmentCount: safe,
+    });
     for (let i = 0; i < safe; i++) {
-      const m = Math.min(12, Math.max(1, Math.round(((i + 1) * 12) / safe)));
-      dates.push(rules.minInterestDueDates[i] || buildIsoDate(year, m, rules.dueDay));
+      dates.push(rules.minInterestDueDates[i] || suggested.minInterestDueDates[i] || buildIsoDate(year, 6, rules.dueDay));
     }
     setRules({ ...rules, minInterestInstallmentCount: safe, minInterestDueDates: dates });
+  }
+
+  function handleAdjustDatesToCycle() {
+    const suggested = suggestCycleDates(year, rules);
+    setRules({ ...rules, ...suggested });
   }
 
   function toggleRaffleMonth(m: number) {
@@ -262,6 +282,54 @@ export function SettingsView({
             />
           </div>
         </div>
+
+        <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+          <CalendarRange className="w-4 h-4 shrink-0 mt-0.5 text-teal-700 dark:text-teal-400" />
+          <div className="space-y-0.5 flex-1">
+            <p className="font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+              <span>
+                Período das mensalidades: {cycleInfo.period.label} ({cycleInfo.period.installmentCount}{' '}
+                {cycleInfo.period.installmentCount === 1 ? 'parcela' : 'parcelas'})
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <Lock className="w-3 h-3" />
+                Início travado: {MONTH_NAMES[cycleInfo.period.startMonth - 1]}/{cycleInfo.period.startYear}
+              </span>
+            </p>
+            <p className="text-slate-500 dark:text-slate-400">
+              1ª parcela em {formatDateBR(cycleInfo.firstDueDate)} · Última em{' '}
+              {formatDateBR(cycleInfo.lastDueDate)}. O mês inicial só é definido na criação para
+              proteger lançamentos e comprovantes já registrados.
+            </p>
+          </div>
+        </div>
+
+        {cycleInfo.warnings.length > 0 && (
+          <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Atenção: datas fora do ciclo da caixinha</p>
+                  <ul className="list-disc pl-4 space-y-0.5 text-amber-800 dark:text-amber-300">
+                    {cycleInfo.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              {canEditRules && (
+                <button
+                  type="button"
+                  onClick={handleAdjustDatesToCycle}
+                  className="px-2.5 py-1.5 rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-medium whitespace-nowrap shrink-0 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                >
+                  Ajustar datas
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
@@ -537,7 +605,7 @@ export function SettingsView({
   );
 }
 
-const PERMISSION_LABELS: Array<{ key: keyof AdminPermissions; title: string; desc: string }> = [
+const PERMISSION_LABELS: Array<{ key: Exclude<keyof AdminPermissions, 'forgiveByType'>; title: string; desc: string }> = [
   { key: 'canEditRules', title: 'Editar regras e nome da caixinha', desc: 'Parcelas, juros, datas, rifas e taxa de administração.' },
   { key: 'canEditPix', title: 'Configurar PIX oficial de recebimento', desc: 'Alterar chave PIX, banco, agência e conta da caixinha.' },
   { key: 'canManageMembers', title: 'Gerenciar participantes e cotas', desc: 'Cadastrar, editar e atualizar status de cotistas.' },
@@ -545,6 +613,16 @@ const PERMISSION_LABELS: Array<{ key: keyof AdminPermissions; title: string; des
   { key: 'canManageLoans', title: 'Gerenciar empréstimos e agendamentos', desc: 'Registrar empréstimos, amortizações e multas.' },
   { key: 'canManageRaffles', title: 'Gerenciar rifas e sorteios', desc: 'Criar rifas e registrar os ganhadores.' },
   { key: 'canCloseCycle', title: 'Encerrar o ciclo anual', desc: 'Fechar a caixinha após a abertura.' },
+];
+
+const FORGIVE_TYPE_LABELS: Array<{ key: LedgerType; title: string; desc: string; sensitive?: boolean }> = [
+  { key: 'installment', title: 'Perdoar mensalidade', desc: 'Reduz o valor cobrado da parcela mensal (impacto direto no caixa do grupo).', sensitive: true },
+  { key: 'min_interest', title: 'Perdoar meta mínima de juros', desc: 'Dispensa a parcela da meta sem somar dinheiro ao bolo geral.' },
+  { key: 'raffle', title: 'Perdoar rifa', desc: 'Dispensa cobrança de rifa em aberto do participante.' },
+  { key: 'loan_interest', title: 'Perdoar juros de empréstimo', desc: 'Dispensa parcela de juros mensal de empréstimo.' },
+  { key: 'loan_principal', title: 'Perdoar amortização / principal', desc: 'Abate o saldo devedor do empréstimo (impacto direto no caixa).', sensitive: true },
+  { key: 'schedule_penalty', title: 'Perdoar multa de agendamento', desc: 'Dispensa multa gerada por cancelamento de agendamento.' },
+  { key: 'adjustment', title: 'Perdoar ajuste avulso', desc: 'Dispensa cobranças e ajustes extras lançados manualmente.' },
 ];
 
 export function MasterAdminsView({
@@ -641,13 +719,25 @@ export function MasterAdminsView({
   ) => Promise<void>;
   onDeleteJoinRequest: (requestId: string) => Promise<void>;
 }) {
-  const [perms, setPerms] = useState<AdminPermissions>(caixinha.adminPermissions);
+  const [perms, setPerms] = useState<AdminPermissions>(() => ({
+    ...caixinha.adminPermissions,
+    forgiveByType: {
+      ...DEFAULT_FORGIVE_PERMISSIONS,
+      ...(caixinha.adminPermissions.forgiveByType || {}),
+    },
+  }));
   const [newEmail, setNewEmail] = useState('');
   const [adminEmailError, setAdminEmailError] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setPerms(caixinha.adminPermissions);
+    setPerms({
+      ...caixinha.adminPermissions,
+      forgiveByType: {
+        ...DEFAULT_FORGIVE_PERMISSIONS,
+        ...(caixinha.adminPermissions.forgiveByType || {}),
+      },
+    });
   }, [caixinha]);
 
   async function handleAddAdmin(e: React.FormEvent) {
@@ -804,6 +894,54 @@ export function MasterAdminsView({
               />
             </label>
           ))}
+        </div>
+
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <div>
+            <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Perdão de débitos (liberação individual por tipo)
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Desmarcado por padrão para Administradores; o Master sempre pode perdoar. Pode ser
+              ligado ou desligado a qualquer momento e fica bloqueado automaticamente quando a
+              caixinha estiver encerrada.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {FORGIVE_TYPE_LABELS.map((item) => (
+              <label
+                key={item.key}
+                className="py-2.5 flex items-start justify-between gap-4 cursor-pointer"
+              >
+                <div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <span>{item.title}</span>
+                    {item.sensitive && (
+                      <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                        Sensível
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{item.desc}</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(perms.forgiveByType?.[item.key])}
+                  onChange={(e) =>
+                    setPerms({
+                      ...perms,
+                      forgiveByType: {
+                        ...DEFAULT_FORGIVE_PERMISSIONS,
+                        ...(perms.forgiveByType || {}),
+                        [item.key]: e.target.checked,
+                      },
+                    })
+                  }
+                  className="mt-1 w-4 h-4 rounded border-slate-300 text-violet-700 focus:ring-violet-600"
+                />
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="flex justify-end pt-2">

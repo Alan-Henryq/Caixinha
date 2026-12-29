@@ -13,7 +13,7 @@ export type LedgerType =
   | 'loan_principal'
   | 'schedule_penalty'
   | 'adjustment';
-export type LedgerStatus = 'pending' | 'in_review' | 'paid' | 'overdue' | 'rejected';
+export type LedgerStatus = 'pending' | 'in_review' | 'paid' | 'overdue' | 'rejected' | 'waived';
 export type PaymentMethod = 'pix' | 'deposit';
 export type ReceiptStatus = 'pending' | 'approved' | 'rejected';
 export type BorrowerType = 'member' | 'third_party';
@@ -95,6 +95,8 @@ export interface JoinRequest {
   updatedAt: Timestamp;
 }
 
+export type ForgiveByTypePermissions = Partial<Record<LedgerType, boolean>>;
+
 export interface AdminPermissions {
   canEditRules: boolean;
   canEditPix: boolean;
@@ -103,6 +105,7 @@ export interface AdminPermissions {
   canManageRaffles: boolean;
   canApproveReceipts: boolean;
   canCloseCycle: boolean;
+  forgiveByType?: ForgiveByTypePermissions;
 }
 
 export interface OfficialPix {
@@ -205,6 +208,11 @@ export interface LedgerEntry {
   loanId?: string;
   raffleId?: string;
   notes?: string;
+  waivedAmount?: number;
+  waivedReason?: string;
+  waivedByUid?: string;
+  waivedByName?: string;
+  waivedAt?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -297,6 +305,16 @@ export interface Raffle {
   updatedAt: Timestamp;
 }
 
+export const DEFAULT_FORGIVE_PERMISSIONS: Record<LedgerType, boolean> = {
+  installment: false,
+  min_interest: false,
+  raffle: false,
+  loan_interest: false,
+  loan_principal: false,
+  schedule_penalty: false,
+  adjustment: false,
+};
+
 export const DEFAULT_ADMIN_PERMISSIONS: AdminPermissions = {
   canEditRules: true,
   canEditPix: true,
@@ -305,6 +323,7 @@ export const DEFAULT_ADMIN_PERMISSIONS: AdminPermissions = {
   canManageRaffles: true,
   canApproveReceipts: true,
   canCloseCycle: true,
+  forgiveByType: { ...DEFAULT_FORGIVE_PERMISSIONS },
 };
 
 export const EMPTY_OFFICIAL_PIX: OfficialPix = {

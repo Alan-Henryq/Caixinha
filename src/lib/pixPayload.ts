@@ -7,6 +7,7 @@ import {
   getLedgerTypeLabel,
   isEntryOverdue,
   calculateLateInterest,
+  MinInterestEntryState,
   PIX_TYPE_LABELS,
 } from './finance';
 
@@ -273,12 +274,18 @@ export function buildGroupPendingSummaryMessage({
   caixinha,
   entries,
   filterLabel,
+  minInterestMap,
 }: {
   caixinha: Caixinha;
   entries: LedgerEntry[];
   filterLabel?: string;
+  minInterestMap?: Map<string, MinInterestEntryState>;
 }): string {
-  const openEntries = entries.filter((e) => e.status !== 'paid' && e.status !== 'in_review');
+  const openEntries = entries.filter((e) => {
+    if (e.status === 'paid' || e.status === 'in_review' || e.status === 'waived') return false;
+    if (minInterestMap?.get(e.id)?.locked) return false;
+    return true;
+  });
   if (openEntries.length === 0) {
     return [
       `*${caixinha.name} (${caixinha.year})*`,
@@ -294,14 +301,17 @@ export function buildGroupPendingSummaryMessage({
   let grandTotal = 0;
 
   for (const e of openEntries) {
-    const overdue = isEntryOverdue(e);
+    const miState = minInterestMap?.get(e.id);
+    const overdue = isEntryOverdue(e, undefined, miState);
     const late =
       overdue && e.type === 'installment'
         ? calculateLateInterest(e.expectedAmount, e.dueDate, caixinha.rules.lateInterestRate)
         : null;
     const due = late?.isLate
       ? late.totalDue
-      : Math.max(0, e.expectedAmount - e.paidAmount) || e.expectedAmount;
+      : miState && miState.state === 'partial_offset'
+        ? miState.effectiveRemaining
+        : Math.max(0, e.expectedAmount - e.paidAmount) || e.expectedAmount;
     grandTotal += due;
 
     const current = byMember.get(e.memberId) || {

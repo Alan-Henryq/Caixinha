@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, CalendarRange } from 'lucide-react';
 import {
   buildDefaultRules,
   CaixinhaRules,
@@ -7,7 +8,12 @@ import {
   PixKeyType,
 } from '../types';
 import { Modal } from './Modal';
-import { buildIsoDate, MONTH_SHORT } from '../lib/finance';
+import {
+  formatDateBR,
+  getCaixinhaCycleWarnings,
+  MONTH_SHORT,
+  suggestCycleDates,
+} from '../lib/finance';
 
 export function CreateCaixinhaModal({
   open,
@@ -31,30 +37,52 @@ export function CreateCaixinhaModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const cycleInfo = useMemo(() => getCaixinhaCycleWarnings(year, rules), [year, rules]);
+
+  function applyCycleUpdate(nextYear: number, nextRules: CaixinhaRules): CaixinhaRules {
+    const suggested = suggestCycleDates(nextYear, nextRules);
+    return {
+      ...nextRules,
+      ...suggested,
+    };
+  }
+
   function handleYearChange(nextYear: number) {
     setYear(nextYear);
-    setRules((prev) => ({
-      ...prev,
-      settlementDate: `${nextYear}-12-03`,
-      openingDate: `${nextYear}-12-04`,
-      minInterestDueDates: prev.minInterestDueDates.map((d) =>
-        d.replace(/^\d{4}/, String(nextYear))
-      ),
-    }));
+    setRules((prev) => applyCycleUpdate(nextYear, prev));
+  }
+
+  function handleStartMonthChange(nextStartMonth: number) {
+    setRules((prev) => applyCycleUpdate(year, { ...prev, startMonth: nextStartMonth }));
+  }
+
+  function handleInstallmentCountChange(nextCount: number) {
+    const safe = Math.max(1, Math.min(60, nextCount));
+    setRules((prev) => applyCycleUpdate(year, { ...prev, installmentCount: safe }));
+  }
+
+  function handleDueDayChange(nextDay: number) {
+    const safe = Math.min(28, Math.max(1, nextDay));
+    setRules((prev) => applyCycleUpdate(year, { ...prev, dueDay: safe }));
   }
 
   function handleMinIntCountChange(count: number) {
     const safe = Math.max(1, Math.min(12, count));
-    const dates: string[] = [];
-    for (let i = 0; i < safe; i++) {
-      const m = Math.min(12, Math.max(1, Math.round(((i + 1) * 12) / safe)));
-      dates.push(rules.minInterestDueDates[i] || buildIsoDate(year, m, rules.dueDay));
-    }
-    setRules((prev) => ({
-      ...prev,
-      minInterestInstallmentCount: safe,
-      minInterestDueDates: dates,
-    }));
+    setRules((prev) => {
+      const suggested = suggestCycleDates(year, {
+        ...prev,
+        minInterestInstallmentCount: safe,
+      });
+      return {
+        ...prev,
+        minInterestInstallmentCount: safe,
+        minInterestDueDates: suggested.minInterestDueDates,
+      };
+    });
+  }
+
+  function handleAdjustDatesToCycle() {
+    setRules((prev) => applyCycleUpdate(year, prev));
   }
 
   function toggleRaffleMonth(m: number) {
@@ -107,7 +135,7 @@ export function CreateCaixinhaModal({
       open={open}
       onClose={onClose}
       title="Criar nova caixinha"
-      subtitle="Defina o nome, ano e parâmetros iniciais. Tudo poderá ser editado depois."
+      subtitle="Defina o nome, ano, mês inicial e parâmetros do ciclo. O mês inicial fica travado após a criação."
       maxWidth="max-w-3xl"
     >
       <form onSubmit={handleSubmit} className="space-y-6">
@@ -171,9 +199,7 @@ export function CreateCaixinhaModal({
                 min={1}
                 max={60}
                 value={rules.installmentCount}
-                onChange={(e) =>
-                  setRules({ ...rules, installmentCount: Math.max(1, Number(e.target.value) || 1) })
-                }
+                onChange={(e) => handleInstallmentCountChange(Number(e.target.value) || 1)}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -194,11 +220,11 @@ export function CreateCaixinhaModal({
             </div>
             <div>
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
-                Mês inicial
+                Mês inicial *
               </label>
               <select
                 value={rules.startMonth}
-                onChange={(e) => setRules({ ...rules, startMonth: Number(e.target.value) })}
+                onChange={(e) => handleStartMonthChange(Number(e.target.value))}
                 className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 {MONTH_SHORT.map((m, idx) => (
@@ -217,12 +243,7 @@ export function CreateCaixinhaModal({
                 min={1}
                 max={28}
                 value={rules.dueDay}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    dueDay: Math.min(28, Math.max(1, Number(e.target.value) || 1)),
-                  })
-                }
+                onChange={(e) => handleDueDayChange(Number(e.target.value) || 1)}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -243,6 +264,47 @@ export function CreateCaixinhaModal({
               />
             </div>
           </div>
+
+          <div className="mt-3 p-3 rounded-lg border border-teal-200 dark:border-teal-900/70 bg-teal-50/70 dark:bg-teal-950/30 flex items-start gap-2.5 text-xs text-teal-900 dark:text-teal-200">
+            <CalendarRange className="w-4 h-4 shrink-0 mt-0.5 text-teal-700 dark:text-teal-400" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                Período das mensalidades: {cycleInfo.period.label} ({cycleInfo.period.installmentCount}{' '}
+                {cycleInfo.period.installmentCount === 1 ? 'parcela' : 'parcelas'})
+              </p>
+              <p className="text-teal-800/80 dark:text-teal-300/80">
+                1ª parcela em {formatDateBR(cycleInfo.firstDueDate)} · Última em{' '}
+                {formatDateBR(cycleInfo.lastDueDate)}. O mês inicial só pode ser definido aqui na
+                criação; ao alterá-lo, o corte de juros, a meta e o fechamento são ajustados
+                automaticamente.
+              </p>
+            </div>
+          </div>
+
+          {cycleInfo.warnings.length > 0 && (
+            <div className="mt-3 p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">Atenção: datas fora do ciclo da caixinha</p>
+                    <ul className="list-disc pl-4 space-y-0.5 text-amber-800 dark:text-amber-300">
+                      {cycleInfo.warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAdjustDatesToCycle}
+                  className="px-2.5 py-1.5 rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-amber-950 text-amber-900 dark:text-amber-200 font-medium whitespace-nowrap shrink-0 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                >
+                  Ajustar datas
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Meta de Juros */}

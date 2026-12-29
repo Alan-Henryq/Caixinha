@@ -40,6 +40,7 @@ import { auth, db, handleFirestoreError, MASTER_EMAIL, OperationType } from './f
 import {
   buildIsoDate,
   calculateFirstInterestDueDate,
+  calculateLoanInterestSchedule,
   generateSafeId,
   getMemberDocId,
   getMembershipDocId,
@@ -828,6 +829,104 @@ export async function markLedgerEntryPaid(
         totalInterestPaid: increment(delta),
         updatedAt: serverTimestamp(),
       });
+    } else if (entry.type === 'loan_principal' && entry.loanId && paidAmount > entry.paidAmount) {
+      const delta = paidAmount - entry.paidAmount;
+      const loanSnap = await getDoc(doc(db, 'caixinhas', caixinhaId, 'loans', entry.loanId));
+      if (loanSnap.exists()) {
+        await settleLoan(
+          caixinhaId,
+          { id: loanSnap.id, ...(loanSnap.data() as Omit<Loan, 'id'>) },
+          delta
+        );
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function waiveLedgerEntry(
+  caixinhaId: string,
+  entry: LedgerEntry,
+  reason: string,
+  waivedByUid: string,
+  waivedByName: string
+): Promise<void> {
+  const path = `caixinhas/${caixinhaId}/ledger/${entry.id}`;
+  const cleanReason = reason.trim().slice(0, 300);
+  if (cleanReason.length < 3) {
+    throw new Error('Informe uma justificativa com pelo menos 3 caracteres.');
+  }
+  const waivedAmount = Number(Math.max(0, entry.expectedAmount - entry.paidAmount).toFixed(2));
+  if (waivedAmount <= 0) {
+    throw new Error('Este lançamento não possui saldo em aberto para perdoar.');
+  }
+  try {
+    await updateDoc(
+      doc(db, 'caixinhas', caixinhaId, 'ledger', entry.id),
+      stripUndefined({
+        status: 'waived',
+        waivedAmount,
+        waivedReason: cleanReason,
+        waivedByUid,
+        waivedByName: (waivedByName || 'Administrador').trim().slice(0, 120),
+        waivedAt: new Date().toISOString(),
+        rejectionReason: '',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    if (entry.type === 'loan_principal' && entry.loanId) {
+      const loanRef = doc(db, 'caixinhas', caixinhaId, 'loans', entry.loanId);
+      const loanSnap = await getDoc(loanRef);
+      if (loanSnap.exists()) {
+        const currentRemaining = Number(loanSnap.data().remainingPrincipal) || 0;
+        const nextRemaining = Math.max(0, Number((currentRemaining - waivedAmount).toFixed(2)));
+        await updateDoc(loanRef, {
+          remainingPrincipal: nextRemaining,
+          status: nextRemaining <= 0.01 ? 'settled' : 'active',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function revertWaivedLedgerEntry(
+  caixinhaId: string,
+  entry: LedgerEntry
+): Promise<void> {
+  const path = `caixinhas/${caixinhaId}/ledger/${entry.id}`;
+  const previousWaived = Number(entry.waivedAmount) || 0;
+  try {
+    const nextStatus = entry.paidAmount >= entry.expectedAmount - 0.01 ? 'paid' : 'pending';
+    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'ledger', entry.id), {
+      status: nextStatus,
+      waivedAmount: 0,
+      waivedReason: '',
+      waivedByUid: '',
+      waivedByName: '',
+      waivedAt: '',
+      updatedAt: serverTimestamp(),
+    });
+    if (entry.type === 'loan_principal' && entry.loanId && previousWaived > 0) {
+      const loanRef = doc(db, 'caixinhas', caixinhaId, 'loans', entry.loanId);
+      const loanSnap = await getDoc(loanRef);
+      if (loanSnap.exists()) {
+        const data = loanSnap.data();
+        const maxPrincipal = Number(data.principalAmount) || 0;
+        const currentRemaining = Number(data.remainingPrincipal) || 0;
+        const restored = Math.min(
+          maxPrincipal,
+          Number((currentRemaining + previousWaived).toFixed(2))
+        );
+        await updateDoc(loanRef, {
+          remainingPrincipal: restored,
+          status: restored <= 0.01 ? 'settled' : 'active',
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -857,6 +956,23 @@ export async function addCustomLedgerEntry(
   const paid = input.paidAmount ?? 0;
   const status = paid >= input.expectedAmount - 0.01 && input.expectedAmount > 0 ? 'paid' : 'pending';
   try {
+    if (input.type === 'loan_principal' && input.loanId) {
+      const loanSnap = await getDoc(doc(db, 'caixinhas', caixinhaId, 'loans', input.loanId));
+      if (!loanSnap.exists()) {
+        throw new Error('Empréstimo vinculado não encontrado.');
+      }
+      const loanData = loanSnap.data() as Omit<Loan, 'id'>;
+      const maxBalance = Number(loanData.remainingPrincipal) || 0;
+      if (loanData.status !== 'active' || maxBalance <= 0.01) {
+        throw new Error('Este empréstimo já está quitado.');
+      }
+      if (input.expectedAmount > maxBalance + 0.01) {
+        throw new Error(
+          `O valor informado (R$ ${input.expectedAmount.toFixed(2)}) ultrapassa o saldo devedor atual (R$ ${maxBalance.toFixed(2)}).`
+        );
+      }
+    }
+
     await setDoc(
       doc(db, 'caixinhas', caixinhaId, 'ledger', id),
       stripUndefined({
@@ -880,8 +996,26 @@ export async function addCustomLedgerEntry(
         updatedAt: serverTimestamp(),
       })
     );
+    if (input.type === 'loan_principal' && input.loanId && paid > 0) {
+      const loanSnap = await getDoc(doc(db, 'caixinhas', caixinhaId, 'loans', input.loanId));
+      if (loanSnap.exists()) {
+        await settleLoan(
+          caixinhaId,
+          { id: loanSnap.id, ...(loanSnap.data() as Omit<Loan, 'id'>) },
+          paid
+        );
+      }
+    } else if (input.type === 'loan_interest' && input.loanId && paid > 0) {
+      await updateDoc(doc(db, 'caixinhas', caixinhaId, 'loans', input.loanId), {
+        totalInterestPaid: increment(paid),
+        updatedAt: serverTimestamp(),
+      });
+    }
     return id;
   } catch (err) {
+    if (err instanceof Error && !('code' in err)) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.CREATE, `caixinhas/${caixinhaId}/ledger/${id}`);
   }
 }
@@ -978,7 +1112,12 @@ export async function reviewReceipt(
   });
 
   const ledgerRef = doc(db, 'caixinhas', caixinhaId, 'ledger', receipt.ledgerEntryId);
+  let linkedEntry: Omit<LedgerEntry, 'id'> | null = null;
   if (decision === 'approved') {
+    const ledgerSnap = await getDoc(ledgerRef);
+    if (ledgerSnap.exists()) {
+      linkedEntry = ledgerSnap.data() as Omit<LedgerEntry, 'id'>;
+    }
     batch.update(ledgerRef, {
       status: 'paid',
       paidAmount: receipt.amount,
@@ -996,6 +1135,29 @@ export async function reviewReceipt(
 
   try {
     await batch.commit();
+    if (decision === 'approved' && linkedEntry && linkedEntry.loanId) {
+      const prevPaid = linkedEntry.paidAmount || 0;
+      const delta = receipt.amount - prevPaid;
+      if (delta > 0) {
+        if (linkedEntry.type === 'loan_interest') {
+          await updateDoc(doc(db, 'caixinhas', caixinhaId, 'loans', linkedEntry.loanId), {
+            totalInterestPaid: increment(delta),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (linkedEntry.type === 'loan_principal') {
+          const loanSnap = await getDoc(
+            doc(db, 'caixinhas', caixinhaId, 'loans', linkedEntry.loanId)
+          );
+          if (loanSnap.exists()) {
+            await settleLoan(
+              caixinhaId,
+              { id: loanSnap.id, ...(loanSnap.data() as Omit<Loan, 'id'>) },
+              delta
+            );
+          }
+        }
+      }
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinhaId}/receipts/${receipt.id}`);
   }
@@ -1041,28 +1203,35 @@ export async function createLoan(
     updatedAt: now,
   });
 
-  // Já gera o 1º lançamento de juros com a data correta (regra dia 25/26!)
-  const entryId = generateSafeId('lint');
-  batch.set(doc(db, 'caixinhas', caixinha.id, 'ledger', entryId), {
-    memberId: member.id,
-    memberName: member.name,
-    memberEmail: normalizeEmail(member.email),
-    type: 'loan_interest',
-    referenceMonth: calc.targetMonth,
-    referenceYear: calc.targetYear,
-    quotaIndex: 0,
-    label: `Juros empréstimo ${MONTH_NAMES[calc.targetMonth - 1]}/${calc.targetYear}${
-      input.borrowerType === 'third_party' && input.thirdPartyName ? ` (${input.thirdPartyName})` : ''
-    }`,
-    dueDate: calc.dueDate,
-    expectedAmount: interestAmount,
-    paidAmount: 0,
-    status: 'pending',
-    loanId,
-    notes: `Empréstimo de ${input.principalAmount.toFixed(2)} em ${input.loanDate}`,
-    createdAt: now,
-    updatedAt: now,
-  });
+  // Gera todos os lançamentos mensais de juros até a data limite de quitação
+  // (respeitando dia de corte e mês de exceção)
+  const schedule = calculateLoanInterestSchedule(input.loanDate, caixinha.rules);
+  const thirdPartySuffix =
+    input.borrowerType === 'third_party' && input.thirdPartyName ? ` (${input.thirdPartyName})` : '';
+  for (const item of schedule) {
+    const entryId = generateSafeId('lint');
+    batch.set(doc(db, 'caixinhas', caixinha.id, 'ledger', entryId), {
+      memberId: member.id,
+      memberName: member.name,
+      memberEmail: normalizeEmail(member.email),
+      type: 'loan_interest',
+      referenceMonth: item.targetMonth,
+      referenceYear: item.targetYear,
+      quotaIndex: 0,
+      label: `Juros empréstimo ${MONTH_NAMES[item.targetMonth - 1]}/${item.targetYear}${thirdPartySuffix}`.slice(
+        0,
+        140
+      ),
+      dueDate: item.dueDate,
+      expectedAmount: interestAmount,
+      paidAmount: 0,
+      status: 'pending',
+      loanId,
+      notes: `Empréstimo de ${input.principalAmount.toFixed(2)} em ${input.loanDate}`.slice(0, 500),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
 
   try {
     await batch.commit();
@@ -1072,16 +1241,290 @@ export async function createLoan(
   }
 }
 
-export async function settleLoan(caixinhaId: string, loan: Loan, amountPaid: number): Promise<void> {
-  const remaining = Math.max(0, Number((loan.remainingPrincipal - amountPaid).toFixed(2)));
+export async function settleLoan(
+  caixinhaId: string,
+  loan: Loan,
+  amountPaid: number
+): Promise<{ removedFutureEntries: number; updatedFutureEntries: number; settled: boolean }> {
+  const safeAmount = Number(amountPaid);
+  if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+    throw new Error('Informe um valor válido maior que zero.');
+  }
+  if (safeAmount > loan.remainingPrincipal + 0.01) {
+    throw new Error(
+      `O valor informado (R$ ${safeAmount.toFixed(2)}) ultrapassa o saldo devedor atual (R$ ${loan.remainingPrincipal.toFixed(2)}).`
+    );
+  }
+  const remaining = Math.max(0, Number((loan.remainingPrincipal - safeAmount).toFixed(2)));
+  const settled = remaining <= 0.01;
+  const today = todayISO();
+  let removedFutureEntries = 0;
+  let updatedFutureEntries = 0;
+
   try {
-    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'loans', loan.id), {
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+
+    batch.update(doc(db, 'caixinhas', caixinhaId, 'loans', loan.id), {
       remainingPrincipal: remaining,
-      status: remaining <= 0.01 ? 'settled' : 'active',
-      updatedAt: serverTimestamp(),
+      status: settled ? 'settled' : 'active',
+      updatedAt: now,
     });
+
+    const ledgerSnap = await getDocs(
+      query(
+        collection(db, 'caixinhas', caixinhaId, 'ledger'),
+        where('loanId', '==', loan.id),
+        limit(120)
+      )
+    );
+
+    const nextInterestAmount = Number(((remaining * loan.interestRate) / 100).toFixed(2));
+    for (const d of ledgerSnap.docs) {
+      const entry = d.data() as Omit<LedgerEntry, 'id'>;
+      if (entry.type !== 'loan_interest') continue;
+      const isFutureUnpaid =
+        (entry.status === 'pending' || entry.status === 'rejected') &&
+        (entry.paidAmount || 0) <= 0.01 &&
+        entry.dueDate > today;
+      if (!isFutureUnpaid) continue;
+
+      if (settled) {
+        batch.delete(d.ref);
+        removedFutureEntries += 1;
+      } else if (Math.abs(entry.expectedAmount - nextInterestAmount) > 0.009) {
+        batch.update(d.ref, {
+          expectedAmount: nextInterestAmount,
+          notes: `Recalculado após amortização (saldo devedor: R$ ${remaining.toFixed(2)})`.slice(0, 500),
+          updatedAt: now,
+        });
+        updatedFutureEntries += 1;
+      }
+    }
+
+    await batch.commit();
+    return { removedFutureEntries, updatedFutureEntries, settled };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinhaId}/loans/${loan.id}`);
+  }
+}
+
+export async function submitLoanAmortization(
+  caixinha: Caixinha,
+  loan: Loan,
+  input: {
+    amount: number;
+    paymentDate: string;
+    paymentMethod: PaymentMethod;
+    imageDataUrl?: string;
+    fileName?: string;
+    notes?: string;
+    approveImmediately?: boolean;
+  }
+): Promise<{
+  settled: boolean;
+  approved: boolean;
+  removedFutureEntries: number;
+  updatedFutureEntries: number;
+}> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Faça login para registrar a amortização.');
+
+  const safeAmount = Number(input.amount);
+  if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+    throw new Error('Informe um valor válido maior que zero.');
+  }
+  if (safeAmount > loan.remainingPrincipal + 0.01) {
+    throw new Error(
+      `O valor informado (R$ ${safeAmount.toFixed(2)}) ultrapassa o saldo devedor atual (R$ ${loan.remainingPrincipal.toFixed(2)}).`
+    );
+  }
+
+  const approveImmediately = Boolean(input.approveImmediately);
+  const hasReceipt = Boolean(input.imageDataUrl);
+  if (!approveImmediately && !hasReceipt) {
+    throw new Error('Anexe o comprovante de pagamento (JPG, PNG ou PDF) para enviar para conferência.');
+  }
+
+  const isFullPayoff = Math.abs(safeAmount - loan.remainingPrincipal) <= 0.01;
+  const [yStr, mStr] = (input.paymentDate || todayISO()).split('-');
+  const refYear = Number(yStr) || caixinha.year;
+  const refMonth = Math.min(12, Math.max(1, Number(mStr) || 1));
+  const thirdPartySuffix =
+    loan.borrowerType === 'third_party' && loan.thirdPartyName
+      ? ` (${loan.thirdPartyName})`
+      : '';
+  const actionLabel = isFullPayoff ? 'Quitação empréstimo' : 'Amortização empréstimo';
+  const label = `${actionLabel} ${MONTH_NAMES[refMonth - 1]}/${refYear}${thirdPartySuffix}`.slice(
+    0,
+    140
+  );
+
+  const entryId = generateSafeId('lpr');
+  const receiptId = hasReceipt ? generateSafeId('rec') : '';
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+  const normEmail = normalizeEmail(loan.memberEmail);
+  const cleanNotes = (input.notes || '').trim().slice(0, 400);
+
+  batch.set(
+    doc(db, 'caixinhas', caixinha.id, 'ledger', entryId),
+    stripUndefined({
+      memberId: loan.memberId,
+      memberName: loan.memberName,
+      memberEmail: normEmail,
+      type: 'loan_principal',
+      referenceMonth: refMonth,
+      referenceYear: refYear,
+      quotaIndex: 0,
+      label,
+      dueDate: input.paymentDate,
+      expectedAmount: Number(safeAmount.toFixed(2)),
+      paidAmount: approveImmediately ? Number(safeAmount.toFixed(2)) : 0,
+      paidDate: approveImmediately ? input.paymentDate : '',
+      status: approveImmediately ? 'paid' : 'in_review',
+      receiptId: hasReceipt ? receiptId : undefined,
+      loanId: loan.id,
+      notes: (
+        cleanNotes ||
+        `${isFullPayoff ? 'Quitação total' : 'Amortização parcial'} do empréstimo de ${loan.loanDate}`
+      ).slice(0, 500),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  if (hasReceipt && input.imageDataUrl) {
+    batch.set(
+      doc(db, 'caixinhas', caixinha.id, 'receipts', receiptId),
+      stripUndefined({
+        memberId: loan.memberId,
+        memberName: loan.memberName,
+        memberEmail: normEmail,
+        uploadedByUid: uid,
+        ledgerEntryId: entryId,
+        ledgerLabel: label,
+        amount: Number(safeAmount.toFixed(2)),
+        paymentDate: input.paymentDate,
+        paymentMethod: input.paymentMethod,
+        imageDataUrl: input.imageDataUrl,
+        fileName: (input.fileName || 'comprovante.jpg').slice(0, 120),
+        status: approveImmediately ? 'approved' : 'pending',
+        reviewedByUid: approveImmediately ? uid : undefined,
+        reviewedAt: approveImmediately ? new Date().toISOString() : undefined,
+        notes: cleanNotes,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+
+  try {
+    await batch.commit();
+    if (approveImmediately) {
+      const res = await settleLoan(caixinha.id, loan, safeAmount);
+      return {
+        settled: res.settled,
+        approved: true,
+        removedFutureEntries: res.removedFutureEntries,
+        updatedFutureEntries: res.updatedFutureEntries,
+      };
+    }
+    return {
+      settled: false,
+      approved: false,
+      removedFutureEntries: 0,
+      updatedFutureEntries: 0,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/ledger/${entryId}`);
+  }
+}
+
+export async function syncActiveLoansInterestEntries(
+  caixinha: Caixinha,
+  loans: Loan[],
+  ledger: LedgerEntry[]
+): Promise<number> {
+  const activeLoans = loans.filter((l) => l.status === 'active' && l.remainingPrincipal > 0.01);
+  if (activeLoans.length === 0) return 0;
+
+  const existingByLoan = new Map<string, Set<string>>();
+  for (const e of ledger) {
+    if (e.type !== 'loan_interest' || !e.loanId) continue;
+    const set = existingByLoan.get(e.loanId) || new Set<string>();
+    set.add(`${e.referenceYear}-${e.referenceMonth}`);
+    existingByLoan.set(e.loanId, set);
+  }
+
+  let batch = writeBatch(db);
+  let ops = 0;
+  let created = 0;
+  const now = serverTimestamp();
+
+  const flush = async () => {
+    if (ops === 0) return;
+    await batch.commit();
+    batch = writeBatch(db);
+    ops = 0;
+  };
+
+  try {
+    for (const loan of activeLoans) {
+      const rate = Number.isFinite(loan.interestRate)
+        ? loan.interestRate
+        : caixinha.rules.loanInterestRate;
+      const interestAmount = Number(((loan.remainingPrincipal * rate) / 100).toFixed(2));
+      if (interestAmount <= 0) continue;
+
+      const schedule = calculateLoanInterestSchedule(loan.loanDate, caixinha.rules);
+      const existing = existingByLoan.get(loan.id) || new Set<string>();
+      const thirdPartySuffix =
+        loan.borrowerType === 'third_party' && loan.thirdPartyName
+          ? ` (${loan.thirdPartyName})`
+          : '';
+
+      for (const item of schedule) {
+        const key = `${item.targetYear}-${item.targetMonth}`;
+        if (existing.has(key)) continue;
+
+        const entryId = generateSafeId('lint');
+        batch.set(doc(db, 'caixinhas', caixinha.id, 'ledger', entryId), {
+          memberId: loan.memberId,
+          memberName: loan.memberName,
+          memberEmail: normalizeEmail(loan.memberEmail),
+          type: 'loan_interest',
+          referenceMonth: item.targetMonth,
+          referenceYear: item.targetYear,
+          quotaIndex: 0,
+          label: `Juros empréstimo ${MONTH_NAMES[item.targetMonth - 1]}/${item.targetYear}${thirdPartySuffix}`.slice(
+            0,
+            140
+          ),
+          dueDate: item.dueDate,
+          expectedAmount: interestAmount,
+          paidAmount: 0,
+          status: 'pending',
+          loanId: loan.id,
+          notes: `Gerado sobre saldo devedor de ${loan.remainingPrincipal.toFixed(2)} (empréstimo em ${loan.loanDate})`.slice(
+            0,
+            500
+          ),
+          createdAt: now,
+          updatedAt: now,
+        });
+        existing.add(key);
+        ops += 1;
+        created += 1;
+        if (ops >= 400) {
+          await flush();
+        }
+      }
+    }
+    await flush();
+    return created;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `caixinhas/${caixinha.id}/ledger`);
   }
 }
 

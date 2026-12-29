@@ -166,11 +166,39 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidForgiveByType(f) {
+      return f is map &&
+        f.keys().hasOnly([
+          'installment', 'min_interest', 'raffle',
+          'loan_interest', 'loan_principal', 'schedule_penalty', 'adjustment'
+        ]) &&
+        (!('installment' in f) || f.installment is bool) &&
+        (!('min_interest' in f) || f.min_interest is bool) &&
+        (!('raffle' in f) || f.raffle is bool) &&
+        (!('loan_interest' in f) || f.loan_interest is bool) &&
+        (!('loan_principal' in f) || f.loan_principal is bool) &&
+        (!('schedule_penalty' in f) || f.schedule_penalty is bool) &&
+        (!('adjustment' in f) || f.adjustment is bool);
+    }
+
+    function canForgiveLedgerType(caixinhaId, entryType) {
+      let c = getCaixinha(caixinhaId);
+      return isMaster() || (
+        isVerified() &&
+        (userEmail() in c.adminEmails || request.auth.uid in c.adminUids) &&
+        c.status == 'active' &&
+        ('forgiveByType' in c.adminPermissions) &&
+        (entryType in c.adminPermissions.forgiveByType) &&
+        c.adminPermissions.forgiveByType[entryType] == true
+      );
+    }
+
     function isValidAdminPermissions(p) {
       return p is map &&
         p.keys().hasOnly([
           'canEditRules', 'canEditPix', 'canManageMembers',
-          'canManageLoans', 'canManageRaffles', 'canApproveReceipts', 'canCloseCycle'
+          'canManageLoans', 'canManageRaffles', 'canApproveReceipts', 'canCloseCycle',
+          'forgiveByType'
         ]) &&
         p.canEditRules is bool &&
         p.canEditPix is bool &&
@@ -178,7 +206,8 @@ service cloud.firestore {
         p.canManageLoans is bool &&
         p.canManageRaffles is bool &&
         p.canApproveReceipts is bool &&
-        p.canCloseCycle is bool;
+        p.canCloseCycle is bool &&
+        (!('forgiveByType' in p) || isValidForgiveByType(p.forgiveByType));
     }
 
     function isValidOfficialPix(pix) {
@@ -301,6 +330,7 @@ service cloud.firestore {
           'referenceMonth', 'referenceYear', 'quotaIndex', 'label', 'dueDate',
           'expectedAmount', 'paidAmount', 'paidDate', 'status',
           'receiptId', 'rejectionReason', 'loanId', 'raffleId', 'notes',
+          'waivedAmount', 'waivedReason', 'waivedByUid', 'waivedByName', 'waivedAt',
           'createdAt', 'updatedAt'
         ]) &&
         data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
@@ -315,12 +345,17 @@ service cloud.firestore {
         data.expectedAmount is number && data.expectedAmount >= 0 && data.expectedAmount <= 10000000 &&
         data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= 10000000 &&
         isOptionalString(data, 'paidDate', 20) &&
-        data.status is string && data.status in ['pending', 'in_review', 'paid', 'overdue', 'rejected'] &&
+        data.status is string && data.status in ['pending', 'in_review', 'paid', 'overdue', 'rejected', 'waived'] &&
         isOptionalString(data, 'receiptId', 128) &&
         isOptionalString(data, 'rejectionReason', 300) &&
         isOptionalString(data, 'loanId', 128) &&
         isOptionalString(data, 'raffleId', 128) &&
         isOptionalString(data, 'notes', 500) &&
+        (!('waivedAmount' in data) || (data.waivedAmount is number && data.waivedAmount >= 0 && data.waivedAmount <= 10000000)) &&
+        isOptionalString(data, 'waivedReason', 300) &&
+        isOptionalString(data, 'waivedByUid', 128) &&
+        isOptionalString(data, 'waivedByName', 120) &&
+        isOptionalString(data, 'waivedAt', 40) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -695,13 +730,55 @@ service cloud.firestore {
           isValidLedgerEntry(incoming()) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isCaixinhaAdmin(caixinhaId);
+          (
+            isCaixinhaAdmin(caixinhaId) ||
+            (
+              incoming().type == 'loan_principal' &&
+              incoming().status == 'in_review' &&
+              incoming().paidAmount == 0 &&
+              incoming().memberEmail != '' &&
+              incoming().memberEmail == userEmail() &&
+              ('loanId' in incoming()) && isValidId(incoming().loanId) &&
+              ('receiptId' in incoming()) && isValidId(incoming().receiptId) &&
+              exists(/databases/$(database)/documents/caixinhas/$(caixinhaId)/loans/$(incoming().loanId)) &&
+              get(/databases/$(database)/documents/caixinhas/$(caixinhaId)/loans/$(incoming().loanId)).data.status == 'active' &&
+              get(/databases/$(database)/documents/caixinhas/$(caixinhaId)/loans/$(incoming().loanId)).data.memberEmail == userEmail() &&
+              incoming().expectedAmount > 0 &&
+              incoming().expectedAmount <= get(/databases/$(database)/documents/caixinhas/$(caixinhaId)/loans/$(incoming().loanId)).data.remainingPrincipal + 0.01 &&
+              existsAfter(/databases/$(database)/documents/caixinhas/$(caixinhaId)/receipts/$(incoming().receiptId)) &&
+              getAfter(/databases/$(database)/documents/caixinhas/$(caixinhaId)/receipts/$(incoming().receiptId)).data.ledgerEntryId == entryId &&
+              getAfter(/databases/$(database)/documents/caixinhas/$(caixinhaId)/receipts/$(incoming().receiptId)).data.memberEmail == userEmail() &&
+              getAfter(/databases/$(database)/documents/caixinhas/$(caixinhaId)/receipts/$(incoming().receiptId)).data.status == 'pending'
+            )
+          );
         allow update: if isVerified() && isValidId(caixinhaId) && isValidId(entryId) &&
           isValidLedgerEntry(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            isCaixinhaAdmin(caixinhaId) ||
+            isMaster() ||
+            (
+              isCaixinhaAdmin(caixinhaId) &&
+              incoming().status != 'waived' &&
+              existing().status != 'waived'
+            ) ||
+            (
+              incoming().status == 'waived' &&
+              existing().status != 'paid' &&
+              existing().status != 'waived' &&
+              incoming().type == existing().type &&
+              incoming().paidAmount == existing().paidAmount &&
+              incoming().waivedByUid == request.auth.uid &&
+              ('waivedAmount' in incoming()) &&
+              incoming().waivedAmount is number &&
+              incoming().waivedAmount > 0 &&
+              incoming().waivedAmount <= incoming().expectedAmount &&
+              ('waivedReason' in incoming()) &&
+              incoming().waivedReason is string &&
+              incoming().waivedReason.size() >= 3 &&
+              incoming().waivedReason.size() <= 300 &&
+              canForgiveLedgerType(caixinhaId, existing().type)
+            ) ||
             (
               existing().memberEmail != '' && existing().memberEmail == userEmail() &&
               existing().status in ['pending', 'overdue', 'rejected'] &&
@@ -709,7 +786,8 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receiptId', 'updatedAt'])
             )
           );
-        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(entryId);
+        allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(entryId) &&
+          (isMaster() || existing().status != 'waived');
       }
 
       match /receipts/{receiptId} {

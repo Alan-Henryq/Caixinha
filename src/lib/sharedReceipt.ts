@@ -36,7 +36,13 @@ export async function consumeSharedReceipt(): Promise<File | null> {
     } catch {
       fileName = rawName;
     }
-    const mimeType = response.headers.get('Content-Type') || blob.type || 'image/jpeg';
+    const headerType = response.headers.get('Content-Type') || blob.type || '';
+    const isPdf = headerType === 'application/pdf' || /\.pdf$/i.test(fileName);
+    const mimeType = isPdf
+      ? 'application/pdf'
+      : headerType && headerType !== 'application/octet-stream'
+        ? headerType
+        : 'image/jpeg';
 
     await cache.delete(SHARE_CACHE_KEY);
     if (blob.size === 0) return null;

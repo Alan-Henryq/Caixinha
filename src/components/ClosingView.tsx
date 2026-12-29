@@ -46,6 +46,9 @@ export function ClosingView({
       `Fundo extra (faltantes da meta): ${formatBRL(summary.totalMinInterestMissing)}`,
       `Rateio extra por cota em dia: ${formatBRL(summary.extraPerEligibleQuota)}`,
       `Taxa admin total: ${formatBRL(summary.totalAdminFeePool)}`,
+      ...(summary.totalWaived > 0
+        ? [`Débitos perdoados (auditados): ${formatBRL(summary.totalWaived)}`]
+        : []),
       '',
       '*Previsão líquida por participante:*',
       ...summary.rows.map(
@@ -153,6 +156,16 @@ export function ClosingView({
         e a soma desses descontos é dividida igualmente <strong>somente entre as cotas 100% em dia</strong>.
         Rifas não pagas e empréstimos/juros em aberto também são abatidos automaticamente.
       </div>
+
+      {summary.totalWaived > 0 && (
+        <div className="px-5 py-3 rounded-xl border border-violet-200 dark:border-violet-900/60 bg-violet-50/70 dark:bg-violet-950/30 text-xs text-violet-900 dark:text-violet-200">
+          <strong>Transparência — débitos perdoados no ciclo:</strong>{' '}
+          <span className="font-mono font-semibold tabular-nums">
+            {formatBRL(summary.totalWaived)}
+          </span>
+          . Esses valores saíram das pendências, mas <strong>não entram como dinheiro pago no bolo geral</strong>.
+        </div>
+      )}
 
       {/* Tabela individual */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">

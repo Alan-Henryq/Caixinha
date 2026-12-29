@@ -28,6 +28,7 @@ import {
 } from '../types';
 import {
   calculateClosingSummary,
+  computeMinInterestOffsetMap,
   formatBRL,
   formatDateBR,
   formatPercent,
@@ -96,6 +97,11 @@ export function DashboardView({
     );
   }, [isAdminView, currentMember, members, nameFilter]);
 
+  const minInterestMap = useMemo(
+    () => computeMinInterestOffsetMap(members, ledger, loans, caixinha.rules),
+    [members, ledger, loans, caixinha.rules]
+  );
+
   const filteredLedger = useMemo(() => {
     return ledger.filter((e) => {
       if (!isAdminView && currentMember && e.memberId !== currentMember.id) return false;
@@ -105,15 +111,18 @@ export function DashboardView({
       if (monthFilter !== 'all' && e.referenceMonth !== Number(monthFilter)) return false;
       if (yearFilter !== 'all' && e.referenceYear !== Number(yearFilter)) return false;
       if (statusFilter !== 'all') {
-        const overdue = isEntryOverdue(e);
+        const mi = minInterestMap.get(e.id);
+        const overdue = isEntryOverdue(e, undefined, mi);
         if (statusFilter === 'overdue' && !overdue) return false;
-        if (statusFilter === 'pending' && (e.status !== 'pending' || overdue)) return false;
+        if (statusFilter === 'pending' && (e.status !== 'pending' || overdue || mi?.locked)) return false;
         if (statusFilter === 'paid' && e.status !== 'paid') return false;
         if (statusFilter === 'in_review' && e.status !== 'in_review') return false;
+        if (statusFilter === 'waived' && e.status !== 'waived') return false;
+        if (statusFilter === 'suspended' && mi?.state !== 'suspended_by_loan' && mi?.state !== 'met_by_loans') return false;
       }
       return true;
     });
-  }, [ledger, isAdminView, currentMember, nameFilter, monthFilter, yearFilter, statusFilter]);
+  }, [ledger, isAdminView, currentMember, nameFilter, monthFilter, yearFilter, statusFilter, minInterestMap]);
 
   const closing = useMemo(
     () => calculateClosingSummary(members, ledger, loans, raffles, caixinha.rules),
@@ -142,11 +151,19 @@ export function DashboardView({
   const totals = useMemo(() => {
     const expected = filteredLedger.reduce((s, e) => s + e.expectedAmount, 0);
     const paid = filteredLedger.reduce((s, e) => s + e.paidAmount, 0);
-    const open = filteredLedger.reduce((s, e) => s + Math.max(0, e.expectedAmount - e.paidAmount), 0);
-    const overdueCount = filteredLedger.filter((e) => isEntryOverdue(e)).length;
+    const open = filteredLedger.reduce((s, e) => {
+      if (e.status === 'waived') return s;
+      const mi = minInterestMap.get(e.id);
+      if (mi?.locked) return s;
+      if (mi?.state === 'partial_offset') return s + mi.effectiveRemaining;
+      return s + Math.max(0, e.expectedAmount - e.paidAmount);
+    }, 0);
+    const overdueCount = filteredLedger.filter((e) =>
+      isEntryOverdue(e, undefined, minInterestMap.get(e.id))
+    ).length;
     const pct = expected > 0 ? Math.min(100, (paid / expected) * 100) : 0;
     return { expected, paid, open, overdueCount, pct };
-  }, [filteredLedger]);
+  }, [filteredLedger, minInterestMap]);
 
   // Dados para gráfico por meta (% mensalidades e % meta de juros)
   const chartData = useMemo(() => {
@@ -341,6 +358,8 @@ export function DashboardView({
             <option value="pending">Pendente</option>
             <option value="overdue">Atrasado</option>
             <option value="in_review">Em conferência</option>
+            <option value="waived">Perdoado</option>
+            <option value="suspended">Suspensa / coberta</option>
           </select>
         </div>
         <button
@@ -577,16 +596,30 @@ export function DashboardView({
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
               {filteredLedger.slice(0, 12).map((entry) => {
-                const overdue = isEntryOverdue(entry);
-                const statusLabel = overdue ? 'Atrasado' : getLedgerStatusLabel(entry.status);
+                const mi = minInterestMap.get(entry.id);
+                const overdue = isEntryOverdue(entry, undefined, mi);
+                const statusLabel =
+                  mi?.state === 'met_by_loans'
+                    ? 'Coberta por juros'
+                    : mi?.state === 'suspended_by_loan'
+                      ? 'Suspensa (empréstimo)'
+                      : overdue
+                        ? 'Atrasado'
+                        : getLedgerStatusLabel(entry.status);
                 const statusColor =
                   entry.status === 'paid'
                     ? 'text-emerald-700 dark:text-emerald-400'
-                    : entry.status === 'in_review'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : overdue || entry.status === 'rejected'
-                        ? 'text-red-700 dark:text-red-400'
-                        : 'text-slate-600 dark:text-slate-400';
+                    : mi?.state === 'met_by_loans'
+                      ? 'text-teal-700 dark:text-teal-400'
+                      : mi?.state === 'suspended_by_loan'
+                        ? 'text-sky-700 dark:text-sky-400'
+                        : entry.status === 'waived'
+                          ? 'text-violet-700 dark:text-violet-400'
+                          : entry.status === 'in_review'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : overdue || entry.status === 'rejected'
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-slate-600 dark:text-slate-400';
 
                 return (
                   <tr
@@ -606,14 +639,18 @@ export function DashboardView({
                       {formatDateBR(entry.dueDate)}
                     </td>
                     <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-right text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      {formatBRL(entry.expectedAmount)}
+                      {mi?.locked
+                        ? formatBRL(0)
+                        : mi?.state === 'partial_offset'
+                          ? formatBRL(mi.effectiveRemaining)
+                          : formatBRL(entry.expectedAmount)}
                     </td>
                     <td className={`py-2.5 px-4 text-xs font-medium whitespace-nowrap ${statusColor}`}>
                       {statusLabel}
                     </td>
                     {!isAdminView && (
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {entry.status !== 'paid' && entry.status !== 'in_review' ? (
+                        {entry.status !== 'paid' && entry.status !== 'in_review' && entry.status !== 'waived' && !mi?.locked ? (
                           <button
                             onClick={() => onUploadReceiptForEntry(entry)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"

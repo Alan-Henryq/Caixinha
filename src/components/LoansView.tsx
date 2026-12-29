@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
-import { Calculator, CalendarClock, Plus } from 'lucide-react';
-import { Caixinha, Loan, LoanSchedule, Member } from '../types';
+import { useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Calculator, CalendarClock, Plus, RefreshCw, Upload } from 'lucide-react';
+import { Caixinha, LedgerEntry, Loan, LoanSchedule, Member, PaymentMethod } from '../types';
 import {
   calculateFirstInterestDueDate,
+  calculateLoanInterestSchedule,
+  compressReceiptImage,
   formatBRL,
   formatDateBR,
   getMemberActiveLoanTotal,
@@ -11,6 +13,7 @@ import {
   todayISO,
 } from '../lib/finance';
 import { Modal } from './Modal';
+import { ReceiptPreviewFrame } from './LedgerAndReceiptsView';
 import {
   formatPersonName,
   formatPhoneBR,
@@ -24,20 +27,24 @@ export function LoansView({
   canManageLoans,
   currentMember,
   members,
+  ledger,
   loans,
   schedules,
   onCreateLoan,
-  onSettleLoan,
+  onSubmitAmortization,
+  onSyncMissingInterest,
   onCreateSchedule,
   onCancelSchedule,
   onConvertSchedule,
   onOpenSimulator,
+  onNotify,
 }: {
   caixinha: Caixinha;
   isAdminView: boolean;
   canManageLoans: boolean;
   currentMember: Member | null;
   members: Member[];
+  ledger: LedgerEntry[];
   loans: Loan[];
   schedules: LoanSchedule[];
   onCreateLoan: (
@@ -51,7 +58,19 @@ export function LoansView({
       notes?: string;
     }
   ) => Promise<void>;
-  onSettleLoan: (loan: Loan, amount: number) => Promise<void>;
+  onSubmitAmortization: (
+    loan: Loan,
+    input: {
+      amount: number;
+      paymentDate: string;
+      paymentMethod: PaymentMethod;
+      imageDataUrl?: string;
+      fileName?: string;
+      notes?: string;
+      approveImmediately: boolean;
+    }
+  ) => Promise<void>;
+  onSyncMissingInterest?: () => Promise<void>;
   onCreateSchedule: (
     member: Member,
     input: { amount: number; targetMonth: number; targetYear: number; notes?: string }
@@ -59,12 +78,25 @@ export function LoansView({
   onCancelSchedule: (schedule: LoanSchedule, member: Member, convertToLoan: boolean) => Promise<void>;
   onConvertSchedule: (schedule: LoanSchedule, member: Member) => Promise<void>;
   onOpenSimulator?: () => void;
+  onNotify?: (message: string, type?: 'success' | 'error') => void;
 }) {
   const [tab, setTab] = useState<'loans' | 'schedules'>('loans');
   const [loanModal, setLoanModal] = useState(false);
   const [scheduleModal, setScheduleModal] = useState(false);
   const [settleTarget, setSettleTarget] = useState<Loan | null>(null);
   const [settleAmount, setSettleAmount] = useState(0);
+  const [settleDate, setSettleDate] = useState(todayISO());
+  const [settleMethod, setSettleMethod] = useState<PaymentMethod>('pix');
+  const [settleNotes, setSettleNotes] = useState('');
+  const [settleImageDataUrl, setSettleImageDataUrl] = useState('');
+  const [settleFileName, setSettleFileName] = useState('');
+  const [settleFileLoading, setSettleFileLoading] = useState(false);
+  const [settleFileError, setSettleFileError] = useState('');
+  const [settleFormError, setSettleFormError] = useState('');
+  const [settleApproveNow, setSettleApproveNow] = useState(true);
+  const [settleSaving, setSettleSaving] = useState(false);
+  const settleFileInputRef = useRef<HTMLInputElement>(null);
+  const settleFileErrorRef = useRef<HTMLDivElement>(null);
   const [cancelTarget, setCancelTarget] = useState<LoanSchedule | null>(null);
 
   // Loan form
@@ -80,6 +112,7 @@ export function LoansView({
   const [loanDate, setLoanDate] = useState(todayISO());
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [loanError, setLoanError] = useState('');
 
   // Schedule form
@@ -97,6 +130,91 @@ export function LoansView({
     () => calculateFirstInterestDueDate(loanDate, caixinha.rules),
     [loanDate, caixinha.rules]
   );
+
+  const schedulePreview = useMemo(
+    () => calculateLoanInterestSchedule(loanDate, caixinha.rules),
+    [loanDate, caixinha.rules]
+  );
+
+  const loanInterestStats = useMemo(() => {
+    const byLoan = new Map<string, { total: number; paid: number; keys: Set<string> }>();
+    const pendingAmortByLoan = new Map<string, { count: number; totalAmount: number }>();
+    for (const e of ledger) {
+      if (!e.loanId) continue;
+      if (e.type === 'loan_principal' && e.status === 'in_review') {
+        const cur = pendingAmortByLoan.get(e.loanId) || { count: 0, totalAmount: 0 };
+        cur.count += 1;
+        cur.totalAmount += e.expectedAmount || 0;
+        pendingAmortByLoan.set(e.loanId, cur);
+        continue;
+      }
+      if (e.type !== 'loan_interest') continue;
+      const current = byLoan.get(e.loanId) || { total: 0, paid: 0, keys: new Set<string>() };
+      current.total += 1;
+      if (e.status === 'paid' || e.status === 'waived') current.paid += 1;
+      current.keys.add(`${e.referenceYear}-${e.referenceMonth}`);
+      byLoan.set(e.loanId, current);
+    }
+
+    let missingCount = 0;
+    for (const loan of loans) {
+      if (loan.status !== 'active' || loan.remainingPrincipal <= 0.01) continue;
+      const rate = Number.isFinite(loan.interestRate)
+        ? loan.interestRate
+        : caixinha.rules.loanInterestRate;
+      if (rate <= 0) continue;
+      const expectedSchedule = calculateLoanInterestSchedule(loan.loanDate, caixinha.rules);
+      const keys = byLoan.get(loan.id)?.keys;
+      for (const item of expectedSchedule) {
+        if (!keys?.has(`${item.targetYear}-${item.targetMonth}`)) {
+          missingCount += 1;
+        }
+      }
+    }
+    return { byLoan, pendingAmortByLoan, missingCount };
+  }, [ledger, loans, caixinha.rules]);
+
+  const canActAsAdminOnLoans = isAdminView && canManageLoans;
+  const showLoanActionColumn = canActAsAdminOnLoans || (!isAdminView && Boolean(currentMember));
+
+  function openAmortizeModal(loan: Loan) {
+    setSettleTarget(loan);
+    setSettleAmount(Number(loan.remainingPrincipal.toFixed(2)));
+    setSettleDate(todayISO());
+    setSettleMethod('pix');
+    setSettleNotes('');
+    setSettleImageDataUrl('');
+    setSettleFileName('');
+    setSettleFileError('');
+    setSettleFormError('');
+    setSettleApproveNow(canActAsAdminOnLoans);
+    setSettleSaving(false);
+    setSettleFileLoading(false);
+  }
+
+  async function handleSettleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    setSettleFileError('');
+    setSettleFormError('');
+    setSettleFileLoading(true);
+    try {
+      const dataUrl = await compressReceiptImage(file);
+      setSettleImageDataUrl(dataUrl);
+      setSettleFileName(file.name);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível ler o arquivo selecionado.';
+      setSettleFileError(msg);
+      onNotify?.(msg, 'error');
+      setTimeout(() => {
+        settleFileErrorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    } finally {
+      setSettleFileLoading(false);
+      inputEl.value = '';
+    }
+  }
 
   const nextInterest = (amount * caixinha.rules.loanInterestRate) / 100;
 
@@ -176,6 +294,29 @@ export function LoansView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isAdminView &&
+            canManageLoans &&
+            onSyncMissingInterest &&
+            loanInterestStats.missingCount > 0 && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={async () => {
+                  setSyncing(true);
+                  try {
+                    await onSyncMissingInterest();
+                  } finally {
+                    setSyncing(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 whitespace-nowrap cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing
+                  ? 'Gerando...'
+                  : `Gerar juros faltantes (${loanInterestStats.missingCount})`}
+              </button>
+            )}
           {onOpenSimulator && (
             <button
               type="button"
@@ -250,76 +391,96 @@ export function LoansView({
                   <th className="py-3 px-4 font-medium text-right">Valor</th>
                   <th className="py-3 px-4 font-medium text-right">Saldo aberto</th>
                   <th className="py-3 px-4 font-medium">Situação</th>
-                  {isAdminView && canManageLoans && (
+                  {showLoanActionColumn && (
                     <th className="py-3 px-4 font-medium text-right">Ação</th>
                   )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {loans.map((loan) => (
-                  <tr key={loan.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
-                      {loan.memberName}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
-                      {loan.borrowerType === 'third_party'
-                        ? `Terceiro: ${loan.thirdPartyName || '—'}`
-                        : 'Próprio cotista'}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
-                      {formatDateBR(loan.loanDate)}
-                    </td>
-                    <td className="py-3 px-4 text-xs">
-                      <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                        {formatDateBR(loan.firstInterestDueDate)}
-                      </span>
-                      {loan.cutoffApplied === 'shifted_next_month' && (
-                        <div className="text-[11px] text-amber-700 dark:text-amber-400">
-                          Regra pós-dia {caixinha.rules.loanCutoffDay}
-                        </div>
-                      )}
-                      {loan.cutoffApplied === 'exception_month' && (
-                        <div className="text-[11px] text-teal-700 dark:text-teal-400">
-                          Mês de exceção
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-slate-800 dark:text-slate-200">
-                      {formatBRL(loan.principalAmount)}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs tabular-nums text-right font-medium text-slate-900 dark:text-slate-100">
-                      {formatBRL(loan.remainingPrincipal)}
-                    </td>
-                    <td
-                      className={`py-3 px-4 text-xs font-medium ${
-                        loan.status === 'settled'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-700 dark:text-amber-400'
-                      }`}
-                    >
-                      {loan.status === 'settled' ? 'Quitado' : 'Ativo'}
-                    </td>
-                    {isAdminView && canManageLoans && (
-                      <td className="py-3 px-4 text-right">
-                        {loan.status === 'active' && (
-                          <button
-                            onClick={() => {
-                              setSettleTarget(loan);
-                              setSettleAmount(loan.remainingPrincipal);
-                            }}
-                            className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            Amortizar
-                          </button>
+                {loans.map((loan) => {
+                  const canAmortizeRow =
+                    loan.status === 'active' &&
+                    (canActAsAdminOnLoans ||
+                      (!isAdminView && Boolean(currentMember && currentMember.id === loan.memberId)));
+                  const pendingAmort = loanInterestStats.pendingAmortByLoan.get(loan.id);
+                  return (
+                    <tr key={loan.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
+                        {loan.memberName}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
+                        {loan.borrowerType === 'third_party'
+                          ? `Terceiro: ${loan.thirdPartyName || '—'}`
+                          : 'Próprio cotista'}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                        {formatDateBR(loan.loanDate)}
+                      </td>
+                      <td className="py-3 px-4 text-xs">
+                        <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                          {formatDateBR(loan.firstInterestDueDate)}
+                        </span>
+                        {(() => {
+                          const stat = loanInterestStats.byLoan.get(loan.id);
+                          if (!stat) return null;
+                          return (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {stat.paid}/{stat.total} parcela{stat.total === 1 ? '' : 's'} quitada
+                              {stat.paid === 1 ? '' : 's'}
+                            </div>
+                          );
+                        })()}
+                        {loan.cutoffApplied === 'shifted_next_month' && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                            Regra pós-dia {caixinha.rules.loanCutoffDay}
+                          </div>
+                        )}
+                        {loan.cutoffApplied === 'exception_month' && (
+                          <div className="text-[11px] text-teal-700 dark:text-teal-400">
+                            Mês de exceção
+                          </div>
                         )}
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-slate-800 dark:text-slate-200">
+                        {formatBRL(loan.principalAmount)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right font-medium text-slate-900 dark:text-slate-100">
+                        {formatBRL(loan.remainingPrincipal)}
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-xs font-medium ${
+                          loan.status === 'settled'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        <div>{loan.status === 'settled' ? 'Quitado' : 'Ativo'}</div>
+                        {pendingAmort && pendingAmort.count > 0 && (
+                          <div className="text-[11px] font-normal text-sky-700 dark:text-sky-400 whitespace-nowrap">
+                            Em análise: {formatBRL(pendingAmort.totalAmount)}
+                          </div>
+                        )}
+                      </td>
+                      {showLoanActionColumn && (
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {canAmortizeRow && (
+                            <button
+                              type="button"
+                              onClick={() => openAmortizeModal(loan)}
+                              className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {canActAsAdminOnLoans ? 'Amortizar' : 'Pagar / Amortizar'}
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
                 {loans.length === 0 && (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={showLoanActionColumn ? 8 : 7}
                       className="py-10 px-4 text-center text-sm text-slate-500 dark:text-slate-400"
                     >
                       Nenhum empréstimo registrado.
@@ -539,14 +700,50 @@ export function LoansView({
                 {formatDateBR(cutoffPreview.dueDate)}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500 dark:text-slate-400">
-                Juros mensais ({caixinha.rules.loanInterestRate}%):
-              </span>
-              <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
-                {formatBRL(nextInterest)}
-              </span>
-            </div>
+            {schedulePreview.length > 0 && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Último vencimento (até {formatDateBR(caixinha.rules.settlementDate)}):
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {formatDateBR(schedulePreview[schedulePreview.length - 1].dueDate)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Juros mensais ({caixinha.rules.loanInterestRate}%):
+                  </span>
+                  <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                    {formatBRL(nextInterest)}/mês
+                  </span>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <span className="text-slate-600 dark:text-slate-300 font-medium">
+                    Lançamentos gerados ({schedulePreview.length}{' '}
+                    {schedulePreview.length === 1 ? 'mês' : 'meses'}):
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {formatBRL(nextInterest * schedulePreview.length)}
+                  </span>
+                </div>
+              </>
+            )}
+            {schedulePreview.length === 0 && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-400 pt-1">
+                Com a data informada e a regra de corte, o 1º vencimento ({formatDateBR(cutoffPreview.dueDate)}) ultrapassa a data limite de quitação ({formatDateBR(caixinha.rules.settlementDate)}). Nenhuma parcela de juros será gerada.
+              </p>
+            )}
+            {cutoffPreview.cutoffApplied === 'shifted_next_month' && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-400 pt-0.5">
+                Empréstimo após o dia {caixinha.rules.loanCutoffDay}: o 1º juros pula para o vencimento seguinte.
+              </p>
+            )}
+            {cutoffPreview.cutoffApplied === 'exception_month' && (
+              <p className="text-[11px] text-teal-700 dark:text-teal-400 pt-0.5">
+                Mês de exceção ({MONTH_NAMES[caixinha.rules.loanCutoffExceptionMonth - 1]}): cobra já no próximo vencimento.
+              </p>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -658,43 +855,309 @@ export function LoansView({
       {/* Modal Amortizar */}
       <Modal
         open={Boolean(settleTarget)}
-        onClose={() => setSettleTarget(null)}
+        onClose={() => {
+          if (!settleSaving) setSettleTarget(null);
+        }}
         title="Amortizar ou quitar empréstimo"
-        maxWidth="max-w-md"
+        subtitle={
+          canActAsAdminOnLoans
+            ? 'O lançamento será refletido automaticamente em Lançamentos e Comprovantes.'
+            : 'Envie o comprovante do pagamento para análise e aprovação da administração.'
+        }
+        maxWidth="max-w-lg"
       >
-        {settleTarget && (
-          <div className="space-y-4">
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Saldo devedor atual de <strong>{settleTarget.memberName}</strong>:{' '}
-              <span className="font-mono font-semibold">{formatBRL(settleTarget.remainingPrincipal)}</span>
-            </p>
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              value={settleAmount}
-              onChange={(e) => setSettleAmount(Number(e.target.value) || 0)}
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setSettleTarget(null)}
-                className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={async () => {
-                  await onSettleLoan(settleTarget, settleAmount);
+        {settleTarget && (() => {
+          const maxAmt = Number(settleTarget.remainingPrincipal.toFixed(2));
+          const isOver = settleAmount > maxAmt + 0.01;
+          const isInvalid = settleAmount <= 0 || isOver;
+          const isFull = settleAmount > 0 && Math.abs(settleAmount - maxAmt) <= 0.01;
+          const effectiveApproveNow = canActAsAdminOnLoans && settleApproveNow;
+          const receiptRequired = !effectiveApproveNow;
+          const missingRequiredReceipt = receiptRequired && !settleImageDataUrl;
+          const pendingForLoan = loanInterestStats.pendingAmortByLoan.get(settleTarget.id);
+
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSettleFormError('');
+                if (isOver) {
+                  setSettleFormError(`O valor não pode ultrapassar ${formatBRL(maxAmt)}.`);
+                  return;
+                }
+                if (settleAmount <= 0) {
+                  setSettleFormError('Informe um valor válido maior que zero.');
+                  return;
+                }
+                if (missingRequiredReceipt) {
+                  const msg = 'Anexe o comprovante de pagamento (JPG, PNG ou PDF) para enviar para aprovação.';
+                  setSettleFileError(msg);
+                  setSettleFormError(msg);
+                  setTimeout(() => {
+                    settleFileErrorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }, 60);
+                  return;
+                }
+                setSettleSaving(true);
+                try {
+                  await onSubmitAmortization(settleTarget, {
+                    amount: settleAmount,
+                    paymentDate: settleDate,
+                    paymentMethod: settleMethod,
+                    imageDataUrl: settleImageDataUrl || undefined,
+                    fileName: settleFileName || undefined,
+                    notes: settleNotes.trim() || undefined,
+                    approveImmediately: effectiveApproveNow,
+                  });
                   setSettleTarget(null);
-                }}
-                className="px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
-              >
-                Registrar baixa
-              </button>
-            </div>
-          </div>
-        )}
+                } catch (err) {
+                  setSettleFormError(
+                    err instanceof Error ? err.message : 'Não foi possível registrar a amortização.'
+                  );
+                } finally {
+                  setSettleSaving(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              {pendingForLoan && pendingForLoan.count > 0 && (
+                <div className="flex items-start gap-2 p-2.5 rounded-lg border border-sky-200 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/40 text-xs text-sky-800 dark:text-sky-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Já existe {pendingForLoan.count} pagamento(s) aguardando aprovação ({formatBRL(pendingForLoan.totalAmount)}) para este empréstimo. Evite enviar em duplicidade.
+                  </span>
+                </div>
+              )}
+
+              {settleFormError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+                  {settleFormError}
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 mb-1.5">
+                  <span>
+                    Saldo devedor de <strong>{settleTarget.memberName}</strong>:{' '}
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {formatBRL(maxAmt)}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettleAmount(maxAmt);
+                      setSettleFormError('');
+                    }}
+                    className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap cursor-pointer"
+                  >
+                    Quitar total
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={maxAmt}
+                  value={settleAmount}
+                  onChange={(e) => {
+                    setSettleAmount(Number(e.target.value) || 0);
+                    setSettleFormError('');
+                  }}
+                  className={`w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border bg-white dark:bg-slate-950 ${
+                    isOver
+                      ? 'border-red-400 dark:border-red-700'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
+                />
+                {isOver ? (
+                  <p className="text-[11px] font-medium text-red-600 dark:text-red-400 mt-1">
+                    O valor ultrapassa o saldo devedor ({formatBRL(maxAmt)}). Informe até {formatBRL(maxAmt)}.
+                  </p>
+                ) : isFull ? (
+                  <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 mt-1 leading-relaxed">
+                    Quitação total: {effectiveApproveNow ? 'o empréstimo será marcado como Quitado, os juros futuros em aberto serão removidos' : 'após aprovação, o empréstimo será marcado como Quitado, os juros futuros em aberto serão removidos'} e a meta de juros será ajustada automaticamente conforme os juros já pagos.
+                  </p>
+                ) : settleAmount > 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                    Amortização parcial: o novo saldo ficará em{' '}
+                    <strong className="font-mono">{formatBRL(Math.max(0, maxAmt - settleAmount))}</strong>{' '}
+                    e os juros futuros em aberto serão recalculados{' '}
+                    {effectiveApproveNow ? 'agora.' : 'após aprovação.'}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Informe um valor entre R$ 0,01 e {formatBRL(maxAmt)}.
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Data do pagamento
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={settleDate}
+                    onChange={(e) => setSettleDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Forma de pagamento
+                  </label>
+                  <select
+                    value={settleMethod}
+                    onChange={(e) => setSettleMethod(e.target.value as PaymentMethod)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="pix">PIX</option>
+                    <option value="deposit">Depósito / Transferência</option>
+                  </select>
+                </div>
+              </div>
+
+              {canActAsAdminOnLoans && (
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settleApproveNow}
+                    onChange={(e) => {
+                      setSettleApproveNow(e.target.checked);
+                      setSettleFileError('');
+                      setSettleFormError('');
+                    }}
+                    className="mt-0.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <div className="text-xs leading-relaxed">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Aprovar e dar baixa agora
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      {settleApproveNow
+                        ? 'Registra o lançamento como pago, abate o saldo e atualiza juros futuros imediatamente.'
+                        : 'Envia o lançamento como Aguardando aprovação em Lançamentos e Comprovantes (comprovante obrigatório).'}
+                    </p>
+                  </div>
+                </label>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Comprovante de pagamento{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      {receiptRequired ? '(obrigatório)' : '(opcional)'}
+                    </span>
+                  </label>
+                  {settleImageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettleImageDataUrl('');
+                        setSettleFileName('');
+                        setSettleFileError('');
+                      }}
+                      className="text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      Remover arquivo
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  ref={settleFileInputRef}
+                  type="file"
+                  accept="image/*,application/pdf,.pdf"
+                  onChange={handleSettleFileChange}
+                  className="hidden"
+                />
+
+                {!settleImageDataUrl ? (
+                  <button
+                    type="button"
+                    disabled={settleFileLoading}
+                    onClick={() => settleFileInputRef.current?.click()}
+                    className="w-full flex flex-col items-center justify-center gap-1.5 px-4 py-5 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-teal-600 dark:hover:border-teal-500 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Upload className="w-5 h-5 text-slate-400" />
+                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                      {settleFileLoading ? 'Processando arquivo...' : 'Clique para anexar comprovante'}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      JPG, PNG ou PDF (máx. 300 KB)
+                    </span>
+                  </button>
+                ) : (
+                  <div className="space-y-2">
+                    <ReceiptPreviewFrame
+                      dataUrl={settleImageDataUrl}
+                      fileName={settleFileName}
+                      alt="Prévia do comprovante de amortização"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => settleFileInputRef.current?.click()}
+                      className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                    >
+                      Trocar comprovante
+                    </button>
+                  </div>
+                )}
+
+                {settleFileError && (
+                  <div
+                    ref={settleFileErrorRef}
+                    className="mt-2 p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {settleFileError}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Observação (opcional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  placeholder="Ex.: Pix referente à amortização parcial"
+                  value={settleNotes}
+                  onChange={(e) => setSettleNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={settleSaving}
+                  onClick={() => setSettleTarget(null)}
+                  className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isInvalid || settleSaving || settleFileLoading}
+                  className="px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {settleSaving
+                    ? 'Enviando...'
+                    : !effectiveApproveNow
+                      ? 'Enviar para aprovação'
+                      : isFull
+                        ? 'Confirmar quitação'
+                        : 'Registrar amortização'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Modal desistir agendamento */}
