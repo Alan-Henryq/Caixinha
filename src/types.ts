@@ -22,9 +22,11 @@ export type LoanStatus = 'active' | 'settled';
 export type LoanSource = 'direct' | 'from_schedule' | 'from_penalty';
 export type ScheduleStatus =
   | 'scheduled'
+  | 'cancel_requested'
   | 'converted_to_loan'
   | 'cancelled_paid_penalty'
-  | 'cancelled_converted_penalty';
+  | 'cancelled_converted_penalty'
+  | 'cancelled_by_admin';
 export type RaffleKind = 'scheduled' | 'extra';
 export type PrizeMode = 'fixed' | 'percent' | 'object';
 export type RaffleStatus = 'open' | 'drawn' | 'closed';
@@ -266,7 +268,11 @@ export interface LoanSchedule {
   memberId: string;
   memberName: string;
   memberEmail: string;
+  borrowerType?: 'member' | 'third_party';
+  thirdPartyName?: string;
+  thirdPartyPhone?: string;
   amount: number;
+  targetDate?: string;
   targetMonth: number;
   targetYear: number;
   estimatedInterest: number;
@@ -341,22 +347,22 @@ export function buildDefaultRules(year: number): CaixinhaRules {
     installmentCount: 10,
     installmentAmount: 200,
     dueDay: 2,
-    startMonth: 2,
+    startMonth: 1,
     lateInterestRate: 15,
     loanInterestRate: 15,
     loanLimitPerQuota: 2000,
     loanCutoffDay: 25,
-    loanCutoffExceptionMonth: 11,
+    loanCutoffExceptionMonth: 10,
     allowThirdPartyLoans: true,
     scheduleCancelPenaltyRate: 50,
     minInterestPerQuota: 400,
     minInterestInstallmentCount: 2,
-    minInterestDueDates: [`${year}-06-02`, `${year}-12-02`],
+    minInterestDueDates: [`${year}-06-02`, `${year}-11-02`],
     dropoutDelayMonths: 2,
     dropoutRefundRate: 50,
     adminFeePerQuota: 30,
-    settlementDate: `${year}-12-03`,
-    openingDate: `${year}-12-04`,
+    settlementDate: `${year}-11-03`,
+    openingDate: `${year}-11-04`,
     raffleMonths: [3, 5, 7, 9],
     raffleAmount: 60,
   };

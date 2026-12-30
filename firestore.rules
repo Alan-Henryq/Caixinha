@@ -436,19 +436,31 @@ service cloud.firestore {
           'penaltyAmount', 'status', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'memberId', 'memberName', 'memberEmail', 'amount',
-          'targetMonth', 'targetYear', 'estimatedInterest',
+          'memberId', 'memberName', 'memberEmail',
+          'borrowerType', 'thirdPartyName', 'thirdPartyPhone',
+          'amount', 'targetDate', 'targetMonth', 'targetYear', 'estimatedInterest',
           'penaltyAmount', 'status', 'notes', 'createdAt', 'updatedAt'
         ]) &&
         data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 &&
         data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
         data.memberEmail is string && data.memberEmail.size() <= 120 &&
+        (!('borrowerType' in data) || (data.borrowerType is string && data.borrowerType in ['member', 'third_party'])) &&
+        isOptionalString(data, 'thirdPartyName', 120) &&
+        isOptionalString(data, 'thirdPartyPhone', 30) &&
         data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        isOptionalString(data, 'targetDate', 20) &&
         data.targetMonth is number && data.targetMonth >= 1 && data.targetMonth <= 12 &&
         data.targetYear is number && data.targetYear >= 2020 && data.targetYear <= 2100 &&
         data.estimatedInterest is number && data.estimatedInterest >= 0 && data.estimatedInterest <= 10000000 &&
         data.penaltyAmount is number && data.penaltyAmount >= 0 && data.penaltyAmount <= 10000000 &&
-        data.status is string && data.status in ['scheduled', 'converted_to_loan', 'cancelled_paid_penalty', 'cancelled_converted_penalty'] &&
+        data.status is string && data.status in [
+          'scheduled',
+          'cancel_requested',
+          'converted_to_loan',
+          'cancelled_paid_penalty',
+          'cancelled_converted_penalty',
+          'cancelled_by_admin'
+        ] &&
         isOptionalString(data, 'notes', 400) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -865,7 +877,16 @@ service cloud.firestore {
           isValidSchedule(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          isCaixinhaAdmin(caixinhaId);
+          (
+            isCaixinhaAdmin(caixinhaId) ||
+            (
+              existing().memberEmail != '' &&
+              existing().memberEmail == userEmail() &&
+              existing().status == 'scheduled' &&
+              incoming().status == 'cancel_requested' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
         allow delete: if isCaixinhaAdmin(caixinhaId) && isValidId(caixinhaId) && isValidId(scheduleId);
       }
 

@@ -22,6 +22,7 @@ import {
   CaixinhaNotice,
   LedgerEntry,
   Loan,
+  LoanSchedule,
   Member,
   Raffle,
   Receipt,
@@ -35,6 +36,7 @@ import {
   getLedgerStatusLabel,
   getLedgerTypeLabel,
   isEntryOverdue,
+  isScheduleExpired,
   MONTH_NAMES,
 } from '../lib/finance';
 import { OfficialPixBanner } from './OfficialPixBanner';
@@ -49,9 +51,11 @@ export function DashboardView({
   members,
   ledger,
   loans,
+  schedules = [],
   raffles,
   receipts,
   onNavigate,
+  onOpenSchedules,
   onEditPix,
   onSaveNotice,
   onOpenSimulator,
@@ -67,9 +71,11 @@ export function DashboardView({
   members: Member[];
   ledger: LedgerEntry[];
   loans: Loan[];
+  schedules?: LoanSchedule[];
   raffles: Raffle[];
   receipts: Receipt[];
   onNavigate: (section: AppSection) => void;
+  onOpenSchedules?: () => void;
   onEditPix: () => void;
   onSaveNotice: (notice: CaixinhaNotice) => Promise<void>;
   onOpenSimulator: () => void;
@@ -191,6 +197,10 @@ export function DashboardView({
 
   const pendingReceiptsCount = receipts.filter((r) => r.status === 'pending').length;
   const dropoutAlerts = closing.rows.filter((r) => r.dropoutAlert);
+  const expiredSchedulesCount = schedules.filter((s) =>
+    isScheduleExpired(s, undefined, caixinha.rules.dueDay)
+  ).length;
+  const withdrawRequestsCount = schedules.filter((s) => s.status === 'cancel_requested').length;
 
   const myGoalItems = useMemo(() => {
     if (!myClosing) return [];
@@ -265,34 +275,72 @@ export function DashboardView({
       </div>
 
       {/* Alertas operacionais para Admin/Master */}
-      {isAdminView && (pendingReceiptsCount > 0 || dropoutAlerts.length > 0) && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {pendingReceiptsCount > 0 && (
-            <button
-              onClick={() => onNavigate('receipts')}
-              className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 text-left hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
-            >
-              <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
-                <span className="font-semibold tabular-nums">{pendingReceiptsCount}</span>{' '}
-                {pendingReceiptsCount === 1
-                  ? 'comprovante aguardando conferência'
-                  : 'comprovantes aguardando conferência'}
-              </div>
-              <ArrowUpRight className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
-            </button>
-          )}
-          {dropoutAlerts.length > 0 && (
-            <button
-              onClick={() => onNavigate('members')}
-              className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 text-left hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2 text-xs sm:text-sm text-red-900 dark:text-red-200">
-                <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-                <span>
-                  <strong className="tabular-nums">{dropoutAlerts.length}</strong>{' '}
-                  {dropoutAlerts.length === 1 ? 'cotista atingiu' : 'cotistas atingiram'} o limite de{' '}
-                  {caixinha.rules.dropoutDelayMonths} meses de atraso
-                </span>
+      {isAdminView &&
+        (pendingReceiptsCount > 0 ||
+          dropoutAlerts.length > 0 ||
+          expiredSchedulesCount > 0 ||
+          withdrawRequestsCount > 0) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pendingReceiptsCount > 0 && (
+              <button
+                onClick={() => onNavigate('receipts')}
+                className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 text-left hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
+              >
+                <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+                  <span className="font-semibold tabular-nums">{pendingReceiptsCount}</span>{' '}
+                  {pendingReceiptsCount === 1
+                    ? 'comprovante aguardando conferência'
+                    : 'comprovantes aguardando conferência'}
+                </div>
+                <ArrowUpRight className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              </button>
+            )}
+            {expiredSchedulesCount > 0 && (
+              <button
+                onClick={() => (onOpenSchedules ? onOpenSchedules() : onNavigate('loans'))}
+                className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 text-left hover:bg-amber-100/70 dark:hover:bg-amber-950/60 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>
+                    <strong className="tabular-nums">{expiredSchedulesCount}</strong>{' '}
+                    {expiredSchedulesCount === 1
+                      ? 'agendamento expirado aguardando decisão'
+                      : 'agendamentos expirados aguardando decisão'}
+                  </span>
+                </div>
+                <ArrowUpRight className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              </button>
+            )}
+            {withdrawRequestsCount > 0 && (
+              <button
+                onClick={() => (onOpenSchedules ? onOpenSchedules() : onNavigate('loans'))}
+                className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-orange-200 dark:border-orange-900/60 bg-orange-50/70 dark:bg-orange-950/30 text-left hover:bg-orange-50 dark:hover:bg-orange-950/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs sm:text-sm text-orange-900 dark:text-orange-200">
+                  <AlertTriangle className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                  <span>
+                    <strong className="tabular-nums">{withdrawRequestsCount}</strong>{' '}
+                    {withdrawRequestsCount === 1
+                      ? 'desistência de agendamento aguardando definição da multa'
+                      : 'desistências de agendamento aguardando definição da multa'}
+                  </span>
+                </div>
+                <ArrowUpRight className="w-4 h-4 text-orange-700 dark:text-orange-400 shrink-0" />
+              </button>
+            )}
+            {dropoutAlerts.length > 0 && (
+              <button
+                onClick={() => onNavigate('members')}
+                className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 text-left hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs sm:text-sm text-red-900 dark:text-red-200">
+                  <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                  <span>
+                    <strong className="tabular-nums">{dropoutAlerts.length}</strong>{' '}
+                    {dropoutAlerts.length === 1 ? 'cotista atingiu' : 'cotistas atingiram'} o limite de{' '}
+                    {caixinha.rules.dropoutDelayMonths} meses de atraso
+                  </span>
               </div>
               <ArrowUpRight className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
             </button>

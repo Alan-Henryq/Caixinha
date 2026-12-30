@@ -1531,19 +1531,39 @@ export async function syncActiveLoansInterestEntries(
 export async function createLoanSchedule(
   caixinha: Caixinha,
   member: Member,
-  input: { amount: number; targetMonth: number; targetYear: number; notes?: string }
+  input: {
+    borrowerType?: 'member' | 'third_party';
+    thirdPartyName?: string;
+    thirdPartyPhone?: string;
+    amount: number;
+    targetDate: string;
+    notes?: string;
+  }
 ): Promise<string> {
   const id = generateSafeId('sch');
+  const [yStr, mStr] = (input.targetDate || todayISO()).split('-');
+  const targetYear = Math.min(2100, Math.max(2020, Number(yStr) || caixinha.year));
+  const targetMonth = Math.min(12, Math.max(1, Number(mStr) || 1));
   const estimatedInterest = Number(((input.amount * caixinha.rules.loanInterestRate) / 100).toFixed(2));
   const penaltyAmount = Number(((estimatedInterest * caixinha.rules.scheduleCancelPenaltyRate) / 100).toFixed(2));
+  const borrowerType =
+    caixinha.rules.allowThirdPartyLoans && input.borrowerType === 'third_party'
+      ? 'third_party'
+      : 'member';
   try {
     await setDoc(doc(db, 'caixinhas', caixinha.id, 'schedules', id), {
       memberId: member.id,
       memberName: member.name,
       memberEmail: normalizeEmail(member.email),
+      borrowerType,
+      thirdPartyName:
+        borrowerType === 'third_party' ? (input.thirdPartyName || '').trim().slice(0, 120) : '',
+      thirdPartyPhone:
+        borrowerType === 'third_party' ? (input.thirdPartyPhone || '').trim().slice(0, 30) : '',
       amount: Number(input.amount.toFixed(2)),
-      targetMonth: input.targetMonth,
-      targetYear: input.targetYear,
+      targetDate: input.targetDate,
+      targetMonth,
+      targetYear,
       estimatedInterest,
       penaltyAmount,
       status: 'scheduled',
@@ -1557,12 +1577,67 @@ export async function createLoanSchedule(
   }
 }
 
+export async function requestScheduleWithdrawal(
+  caixinhaId: string,
+  scheduleId: string
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'schedules', scheduleId), {
+      status: 'cancel_requested',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinhaId}/schedules/${scheduleId}`);
+  }
+}
+
+export async function rescheduleLoanSchedule(
+  caixinhaId: string,
+  scheduleId: string,
+  newTargetDate: string
+): Promise<void> {
+  const [yStr, mStr] = newTargetDate.split('-');
+  const targetYear = Math.min(2100, Math.max(2020, Number(yStr) || new Date().getFullYear()));
+  const targetMonth = Math.min(12, Math.max(1, Number(mStr) || 1));
+  try {
+    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'schedules', scheduleId), {
+      targetDate: newTargetDate,
+      targetMonth,
+      targetYear,
+      status: 'scheduled',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinhaId}/schedules/${scheduleId}`);
+  }
+}
+
+export async function cancelExpiredScheduleWithoutPenalty(
+  caixinhaId: string,
+  scheduleId: string
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'caixinhas', caixinhaId, 'schedules', scheduleId), {
+      status: 'cancelled_by_admin',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinhaId}/schedules/${scheduleId}`);
+  }
+}
+
 export async function cancelLoanSchedule(
   caixinha: Caixinha,
   schedule: LoanSchedule,
   member: Member,
   convertToLoan: boolean
 ): Promise<void> {
+  const schDate =
+    schedule.targetDate ||
+    buildIsoDate(schedule.targetYear, schedule.targetMonth, caixinha.rules.dueDay);
+  const labelRef = schedule.targetDate
+    ? schDate.split('-').reverse().join('/')
+    : `${MONTH_NAMES[schedule.targetMonth - 1]}/${schedule.targetYear}`;
   try {
     const status = convertToLoan ? 'cancelled_converted_penalty' : 'cancelled_paid_penalty';
     await updateDoc(doc(db, 'caixinhas', caixinha.id, 'schedules', schedule.id), {
@@ -1575,7 +1650,7 @@ export async function cancelLoanSchedule(
         principalAmount: schedule.penaltyAmount,
         loanDate: todayISO(),
         source: 'from_penalty',
-        notes: `Multa por desistência do agendamento (${schedule.targetMonth}/${schedule.targetYear}) convertida em empréstimo.`,
+        notes: `Multa por desistência do agendamento (${labelRef}) convertida em empréstimo.`,
       });
     } else {
       await addCustomLedgerEntry(caixinha.id, {
@@ -1585,11 +1660,11 @@ export async function cancelLoanSchedule(
         type: 'schedule_penalty',
         referenceMonth: schedule.targetMonth,
         referenceYear: schedule.targetYear,
-        label: `Multa desistência agendamento ${MONTH_NAMES[schedule.targetMonth - 1]}/${schedule.targetYear}`,
-        dueDate: buildIsoDate(schedule.targetYear, schedule.targetMonth, caixinha.rules.dueDay),
+        label: `Multa desistência agendamento ${labelRef}`.slice(0, 140),
+        dueDate: schDate,
         expectedAmount: schedule.penaltyAmount,
         paidAmount: 0,
-        notes: 'Cláusula 6ª: 50% dos juros previstos.',
+        notes: 'Cláusula 6ª: multa por desistência de agendamento.',
       });
     }
   } catch (err) {
@@ -1600,19 +1675,30 @@ export async function cancelLoanSchedule(
 export async function convertScheduleToLoan(
   caixinha: Caixinha,
   schedule: LoanSchedule,
-  member: Member
+  member: Member,
+  loanDate?: string
 ): Promise<void> {
+  const effectiveLoanDate = loanDate || schedule.targetDate || todayISO();
+  const labelRef = schedule.targetDate
+    ? schedule.targetDate.split('-').reverse().join('/')
+    : `${schedule.targetMonth}/${schedule.targetYear}`;
+  const borrowerType =
+    caixinha.rules.allowThirdPartyLoans && schedule.borrowerType === 'third_party'
+      ? 'third_party'
+      : 'member';
   try {
     await updateDoc(doc(db, 'caixinhas', caixinha.id, 'schedules', schedule.id), {
       status: 'converted_to_loan',
       updatedAt: serverTimestamp(),
     });
     await createLoan(caixinha, member, {
-      borrowerType: 'member',
+      borrowerType,
+      thirdPartyName: borrowerType === 'third_party' ? schedule.thirdPartyName || '' : '',
+      thirdPartyPhone: borrowerType === 'third_party' ? schedule.thirdPartyPhone || '' : '',
       principalAmount: schedule.amount,
-      loanDate: todayISO(),
+      loanDate: effectiveLoanDate,
       source: 'from_schedule',
-      notes: `Convertido do agendamento ${schedule.targetMonth}/${schedule.targetYear}.`,
+      notes: `Convertido do agendamento (${labelRef}).`,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `caixinhas/${caixinha.id}/schedules/${schedule.id}`);

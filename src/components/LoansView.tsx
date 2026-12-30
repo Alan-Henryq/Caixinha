@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Calculator, CalendarClock, Plus, RefreshCw, Upload } from 'lucide-react';
 import { Caixinha, LedgerEntry, Loan, LoanSchedule, Member, PaymentMethod } from '../types';
 import {
@@ -9,10 +9,14 @@ import {
   formatDateBR,
   getMemberActiveLoanTotal,
   getMemberLoanLimit,
+  getMemberScheduledPendingTotal,
+  getScheduleTargetDate,
+  isScheduleExpired,
   MONTH_NAMES,
   todayISO,
 } from '../lib/finance';
 import { Modal } from './Modal';
+import { DecimalInput } from './IntInput';
 import { ReceiptPreviewFrame } from './LedgerAndReceiptsView';
 import {
   formatPersonName,
@@ -30,10 +34,15 @@ export function LoansView({
   ledger,
   loans,
   schedules,
+  initialTab = 'loans',
+  onTabChange,
   onCreateLoan,
   onSubmitAmortization,
   onSyncMissingInterest,
   onCreateSchedule,
+  onRequestWithdrawSchedule,
+  onReschedule,
+  onCancelExpiredSchedule,
   onCancelSchedule,
   onConvertSchedule,
   onOpenSimulator,
@@ -47,6 +56,8 @@ export function LoansView({
   ledger: LedgerEntry[];
   loans: Loan[];
   schedules: LoanSchedule[];
+  initialTab?: 'loans' | 'schedules';
+  onTabChange?: (tab: 'loans' | 'schedules') => void;
   onCreateLoan: (
     member: Member,
     input: {
@@ -73,14 +84,27 @@ export function LoansView({
   onSyncMissingInterest?: () => Promise<void>;
   onCreateSchedule: (
     member: Member,
-    input: { amount: number; targetMonth: number; targetYear: number; notes?: string }
+    input: {
+      borrowerType?: 'member' | 'third_party';
+      thirdPartyName?: string;
+      thirdPartyPhone?: string;
+      amount: number;
+      targetDate: string;
+      notes?: string;
+    }
   ) => Promise<void>;
+  onRequestWithdrawSchedule: (schedule: LoanSchedule) => Promise<void>;
+  onReschedule: (schedule: LoanSchedule, newTargetDate: string) => Promise<void>;
+  onCancelExpiredSchedule: (schedule: LoanSchedule) => Promise<void>;
   onCancelSchedule: (schedule: LoanSchedule, member: Member, convertToLoan: boolean) => Promise<void>;
-  onConvertSchedule: (schedule: LoanSchedule, member: Member) => Promise<void>;
+  onConvertSchedule: (schedule: LoanSchedule, member: Member, loanDate: string) => Promise<void>;
   onOpenSimulator?: () => void;
   onNotify?: (message: string, type?: 'success' | 'error') => void;
 }) {
-  const [tab, setTab] = useState<'loans' | 'schedules'>('loans');
+  const [tab, setTab] = useState<'loans' | 'schedules'>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [loanModal, setLoanModal] = useState(false);
   const [scheduleModal, setScheduleModal] = useState(false);
   const [settleTarget, setSettleTarget] = useState<Loan | null>(null);
@@ -98,6 +122,13 @@ export function LoansView({
   const settleFileInputRef = useRef<HTMLInputElement>(null);
   const settleFileErrorRef = useRef<HTMLDivElement>(null);
   const [cancelTarget, setCancelTarget] = useState<LoanSchedule | null>(null);
+  const [withdrawTarget, setWithdrawTarget] = useState<LoanSchedule | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState<LoanSchedule | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState(todayISO());
+  const [cancelExpiredTarget, setCancelExpiredTarget] = useState<LoanSchedule | null>(null);
+  const [convertTarget, setConvertTarget] = useState<LoanSchedule | null>(null);
+  const [convertDate, setConvertDate] = useState(todayISO());
+  const [schSaving, setSchSaving] = useState(false);
 
   // Loan form
   const activeMembers = useMemo(
@@ -117,14 +148,39 @@ export function LoansView({
 
   // Schedule form
   const [schMemberId, setSchMemberId] = useState('');
+  const [schBorrowerType, setSchBorrowerType] = useState<'member' | 'third_party'>('member');
+  const [schThirdPartyName, setSchThirdPartyName] = useState('');
+  const [schThirdPartyPhone, setSchThirdPartyPhone] = useState('');
   const [schAmount, setSchAmount] = useState(500);
-  const [schMonth, setSchMonth] = useState(Math.min(12, new Date().getMonth() + 2));
+  const [schDate, setSchDate] = useState(todayISO());
   const [schNotes, setSchNotes] = useState('');
+  const [schError, setSchError] = useState('');
+
+  const today = todayISO();
+  const schMaxDate =
+    caixinha.rules.settlementDate && caixinha.rules.settlementDate >= today
+      ? caixinha.rules.settlementDate
+      : undefined;
 
   const selectedMember = activeMembers.find((m) => m.id === memberId) || activeMembers[0];
   const selectedLimit = selectedMember ? getMemberLoanLimit(selectedMember, caixinha.rules) : 0;
   const selectedUsed = selectedMember ? getMemberActiveLoanTotal(selectedMember.id, loans) : 0;
+  const selectedScheduledUsed = selectedMember
+    ? getMemberScheduledPendingTotal(selectedMember.id, schedules)
+    : 0;
   const selectedAvailable = Math.max(0, selectedLimit - selectedUsed);
+  const loanExceedsLimit = amount > selectedAvailable + 0.01;
+
+  const schTargetMember = isAdminView
+    ? activeMembers.find((x) => x.id === schMemberId) || activeMembers[0]
+    : currentMember;
+  const schLimit = schTargetMember ? getMemberLoanLimit(schTargetMember, caixinha.rules) : 0;
+  const schActiveUsed = schTargetMember ? getMemberActiveLoanTotal(schTargetMember.id, loans) : 0;
+  const schPendingUsed = schTargetMember
+    ? getMemberScheduledPendingTotal(schTargetMember.id, schedules)
+    : 0;
+  const schAvailable = Math.max(0, schLimit - schActiveUsed - schPendingUsed);
+  const schExceedsLimit = schAmount > schAvailable + 0.01;
 
   const cutoffPreview = useMemo(
     () => calculateFirstInterestDueDate(loanDate, caixinha.rules),
@@ -134,6 +190,16 @@ export function LoansView({
   const schedulePreview = useMemo(
     () => calculateLoanInterestSchedule(loanDate, caixinha.rules),
     [loanDate, caixinha.rules]
+  );
+
+  const convertCutoffPreview = useMemo(
+    () => calculateFirstInterestDueDate(convertDate, caixinha.rules),
+    [convertDate, caixinha.rules]
+  );
+
+  const convertSchedulePreview = useMemo(
+    () => calculateLoanInterestSchedule(convertDate, caixinha.rules),
+    [convertDate, caixinha.rules]
   );
 
   const loanInterestStats = useMemo(() => {
@@ -176,6 +242,21 @@ export function LoansView({
 
   const canActAsAdminOnLoans = isAdminView && canManageLoans;
   const showLoanActionColumn = canActAsAdminOnLoans || (!isAdminView && Boolean(currentMember));
+  const showScheduleActionColumn = canActAsAdminOnLoans || (!isAdminView && Boolean(currentMember));
+  const scheduleStats = useMemo(() => {
+    let expired = 0;
+    let withdrawRequested = 0;
+    for (const sch of schedules) {
+      if (isScheduleExpired(sch, today, caixinha.rules.dueDay)) expired += 1;
+      if (sch.status === 'cancel_requested') withdrawRequested += 1;
+    }
+    return { expired, withdrawRequested, totalAlerts: expired + withdrawRequested };
+  }, [schedules, today, caixinha.rules.dueDay]);
+
+  const handleSelectTab = (next: 'loans' | 'schedules') => {
+    setTab(next);
+    onTabChange?.(next);
+  };
 
   function openAmortizeModal(loan: Loan) {
     setSettleTarget(loan);
@@ -226,6 +307,12 @@ export function LoansView({
       setLoanError('Informe um valor válido para o empréstimo.');
       return;
     }
+    if (amount > selectedAvailable + 0.01) {
+      setLoanError(
+        `O valor ultrapassa o limite disponível da cota (${formatBRL(selectedAvailable)}). Limite total: ${formatBRL(selectedLimit)} · Em uso: ${formatBRL(selectedUsed)}.`
+      );
+      return;
+    }
     const cleanThirdPartyName =
       borrowerType === 'third_party' ? normalizePersonName(thirdPartyName) : '';
     if (borrowerType === 'third_party') {
@@ -260,20 +347,70 @@ export function LoansView({
 
   async function handleScheduleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const m = isAdminView
-      ? activeMembers.find((x) => x.id === schMemberId) || activeMembers[0]
-      : currentMember;
-    if (!m || schAmount <= 0) return;
+    setSchError('');
+    const m = schTargetMember;
+    if (!m) return;
+    if (schAmount <= 0) {
+      setSchError('Informe um valor válido maior que zero.');
+      return;
+    }
+    if (!schDate) {
+      setSchError('Informe a data prevista do agendamento.');
+      return;
+    }
+    if (!isAdminView) {
+      if (schDate < today) {
+        setSchError('Não é permitido agendar empréstimo com data anterior a hoje.');
+        return;
+      }
+      if (schMaxDate && schDate > schMaxDate) {
+        setSchError(
+          `A data prevista não pode ultrapassar a data limite de quitação (${formatDateBR(schMaxDate)}).`
+        );
+        return;
+      }
+    }
+    if (schAmount > schAvailable + 0.01) {
+      setSchError(
+        `O valor ultrapassa o limite disponível da cota (${formatBRL(schAvailable)}). Limite total: ${formatBRL(schLimit)} · Em uso: ${formatBRL(schActiveUsed)} · Já agendado: ${formatBRL(schPendingUsed)}.`
+      );
+      return;
+    }
+    const cleanThirdPartyName =
+      schBorrowerType === 'third_party' ? normalizePersonName(schThirdPartyName) : '';
+    if (caixinha.rules.allowThirdPartyLoans && schBorrowerType === 'third_party') {
+      if (cleanThirdPartyName.length < 2) {
+        setSchError('Informe o nome completo do terceiro.');
+        return;
+      }
+      const phoneErr = validatePhoneField(schThirdPartyPhone);
+      if (phoneErr) {
+        setSchError(phoneErr);
+        return;
+      }
+    }
     setSaving(true);
     try {
       await onCreateSchedule(m, {
+        borrowerType: caixinha.rules.allowThirdPartyLoans ? schBorrowerType : 'member',
+        thirdPartyName:
+          caixinha.rules.allowThirdPartyLoans && schBorrowerType === 'third_party'
+            ? cleanThirdPartyName
+            : '',
+        thirdPartyPhone:
+          caixinha.rules.allowThirdPartyLoans && schBorrowerType === 'third_party'
+            ? schThirdPartyPhone.trim()
+            : '',
         amount: schAmount,
-        targetMonth: schMonth,
-        targetYear: caixinha.year,
+        targetDate: schDate,
         notes: schNotes,
       });
       setScheduleModal(false);
+      setSchBorrowerType('member');
+      setSchThirdPartyName('');
+      setSchThirdPartyPhone('');
       setSchNotes('');
+      setSchError('');
     } finally {
       setSaving(false);
     }
@@ -331,6 +468,11 @@ export function LoansView({
             <button
               onClick={() => {
                 setSchMemberId(activeMembers[0]?.id || '');
+                setSchBorrowerType('member');
+                setSchThirdPartyName('');
+                setSchThirdPartyPhone('');
+                setSchDate(todayISO());
+                setSchError('');
                 setScheduleModal(true);
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
@@ -357,7 +499,7 @@ export function LoansView({
 
       <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 w-fit">
         <button
-          onClick={() => setTab('loans')}
+          onClick={() => handleSelectTab('loans')}
           className={`px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
             tab === 'loans'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
@@ -367,14 +509,19 @@ export function LoansView({
           Empréstimos ({loans.length})
         </button>
         <button
-          onClick={() => setTab('schedules')}
-          className={`px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+          onClick={() => handleSelectTab('schedules')}
+          className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
             tab === 'schedules'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
               : 'text-slate-600 dark:text-slate-400'
           }`}
         >
-          Agendamentos ({schedules.length})
+          <span>Agendamentos ({schedules.length})</span>
+          {canActAsAdminOnLoans && scheduleStats.totalAlerts > 0 && (
+            <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 tabular-nums">
+              {scheduleStats.totalAlerts}
+            </span>
+          )}
         </button>
       </div>
 
@@ -492,82 +639,204 @@ export function LoansView({
           </div>
         </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
-                  <th className="py-3 px-4 font-medium">Cotista</th>
-                  <th className="py-3 px-4 font-medium">Mês previsto</th>
-                  <th className="py-3 px-4 font-medium text-right">Valor</th>
-                  <th className="py-3 px-4 font-medium text-right">Multa desist. ({caixinha.rules.scheduleCancelPenaltyRate}%)</th>
-                  <th className="py-3 px-4 font-medium">Situação</th>
-                  {isAdminView && canManageLoans && (
-                    <th className="py-3 px-4 font-medium text-right">Ações</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {schedules.map((sch) => {
-                  const member = members.find((m) => m.id === sch.memberId);
-                  return (
-                    <tr key={sch.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
-                        {sch.memberName}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
-                        {MONTH_NAMES[sch.targetMonth - 1]}/{sch.targetYear}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-slate-900 dark:text-slate-100">
-                        {formatBRL(sch.amount)}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-amber-700 dark:text-amber-400">
-                        {formatBRL(sch.penaltyAmount)}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
-                        {sch.status === 'scheduled'
-                          ? 'Agendado'
+        <div className="space-y-3">
+          {canActAsAdminOnLoans && scheduleStats.totalAlerts > 0 && (
+            <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/35 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+              <div className="space-y-0.5">
+                {scheduleStats.expired > 0 && (
+                  <p>
+                    <strong>{scheduleStats.expired}</strong> agendamento
+                    {scheduleStats.expired === 1 ? ' expirado aguardando' : 's expirados aguardando'}{' '}
+                    manifestação do ADM: efetivar, reagendar ou cancelar sem multa.
+                  </p>
+                )}
+                {scheduleStats.withdrawRequested > 0 && (
+                  <p>
+                    <strong>{scheduleStats.withdrawRequested}</strong> pedido
+                    {scheduleStats.withdrawRequested === 1 ? '' : 's'} de desistência do
+                    participante aguardando definição da forma de cobrança da multa.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                    <th className="py-3 px-4 font-medium">Cotista</th>
+                    <th className="py-3 px-4 font-medium">Tomador</th>
+                    <th className="py-3 px-4 font-medium">Data prevista</th>
+                    <th className="py-3 px-4 font-medium text-right">Valor</th>
+                    <th className="py-3 px-4 font-medium text-right">
+                      Multa desist. ({caixinha.rules.scheduleCancelPenaltyRate}%)
+                    </th>
+                    <th className="py-3 px-4 font-medium">Situação</th>
+                    {showScheduleActionColumn && (
+                      <th className="py-3 px-4 font-medium text-right">Ações</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {schedules.map((sch) => {
+                    const member = members.find((m) => m.id === sch.memberId);
+                    const targetDate = getScheduleTargetDate(sch, caixinha.rules.dueDay);
+                    const expired = isScheduleExpired(sch, today, caixinha.rules.dueDay);
+                    const isOwnSchedule = Boolean(currentMember && currentMember.id === sch.memberId);
+                    const statusLabel =
+                      sch.status === 'scheduled'
+                        ? expired
+                          ? 'Expirado'
+                          : 'Agendado'
+                        : sch.status === 'cancel_requested'
+                          ? 'Desistência solicitada'
                           : sch.status === 'converted_to_loan'
                             ? 'Efetivado'
                             : sch.status === 'cancelled_paid_penalty'
                               ? 'Desistiu (multa lançada)'
-                              : 'Desistiu (multa virou empréstimo)'}
-                      </td>
-                      {isAdminView && canManageLoans && (
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {sch.status === 'scheduled' && member && (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                onClick={() => onConvertSchedule(sch, member)}
-                                className="px-2.5 py-1 text-xs font-medium rounded-md bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
-                              >
-                                Efetivar
-                              </button>
-                              <button
-                                onClick={() => setCancelTarget(sch)}
-                                className="px-2.5 py-1 text-xs font-medium rounded-md border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                              >
-                                Desistir
-                              </button>
+                              : sch.status === 'cancelled_converted_penalty'
+                                ? 'Desistiu (multa virou empréstimo)'
+                                : 'Cancelado (sem multa)';
+                    const statusClass =
+                      sch.status === 'converted_to_loan'
+                        ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                        : sch.status === 'cancel_requested'
+                          ? 'text-orange-700 dark:text-orange-400 font-medium'
+                          : sch.status === 'scheduled' && expired
+                            ? 'text-amber-700 dark:text-amber-400 font-medium'
+                            : 'text-slate-600 dark:text-slate-400';
+
+                    return (
+                      <tr
+                        key={sch.id}
+                        className={
+                          sch.status === 'scheduled' && expired
+                            ? 'bg-amber-50/40 dark:bg-amber-950/15 hover:bg-amber-50/70 dark:hover:bg-amber-950/25'
+                            : sch.status === 'cancel_requested'
+                              ? 'bg-orange-50/35 dark:bg-orange-950/15 hover:bg-orange-50/60 dark:hover:bg-orange-950/25'
+                              : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                        }
+                      >
+                        <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
+                          <div>{sch.memberName}</div>
+                          {sch.notes && (
+                            <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
+                              {sch.notes}
                             </div>
                           )}
                         </td>
-                      )}
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
+                          {sch.borrowerType === 'third_party' ? (
+                            <div>
+                              <div>Terceiro: {sch.thirdPartyName || '—'}</div>
+                              {sch.thirdPartyPhone && (
+                                <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                  {sch.thirdPartyPhone}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            'Próprio cotista'
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <div className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                            {formatDateBR(targetDate)}
+                          </div>
+                          {expired && (
+                            <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                              Prazo vencido
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-slate-900 dark:text-slate-100">
+                          {formatBRL(sch.amount)}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-amber-700 dark:text-amber-400">
+                          {formatBRL(sch.penaltyAmount)}
+                        </td>
+                        <td className={`py-3 px-4 text-xs ${statusClass}`}>{statusLabel}</td>
+                        {showScheduleActionColumn && (
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {canActAsAdminOnLoans ? (
+                              sch.status === 'cancel_requested' && member ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setCancelTarget(sch)}
+                                  className="px-2.5 py-1 text-xs font-medium rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                                >
+                                  Definir multa
+                                </button>
+                              ) : sch.status === 'scheduled' && member ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConvertTarget(sch);
+                                      setConvertDate(targetDate);
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-medium rounded-md bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                                  >
+                                    Efetivar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRescheduleTarget(sch);
+                                      setRescheduleDate(expired ? todayISO() : targetDate);
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    Reagendar
+                                  </button>
+                                  {expired && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setCancelExpiredTarget(sch)}
+                                      className="px-2.5 py-1 text-xs font-medium rounded-md border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                                    >
+                                      Cancelar sem multa
+                                    </button>
+                                  )}
+                                </div>
+                              ) : null
+                            ) : isOwnSchedule ? (
+                              sch.status === 'scheduled' && !expired ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setWithdrawTarget(sch)}
+                                  className="px-2.5 py-1 text-xs font-medium rounded-md border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                                >
+                                  Desistir
+                                </button>
+                              ) : sch.status === 'cancel_requested' ||
+                                (sch.status === 'scheduled' && expired) ? (
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  Aguardando ADM
+                                </span>
+                              ) : null
+                            ) : null}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                  {schedules.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={showScheduleActionColumn ? 7 : 6}
+                        className="py-10 px-4 text-center text-sm text-slate-500 dark:text-slate-400"
+                      >
+                        Nenhum agendamento cadastrado.
+                      </td>
                     </tr>
-                  );
-                })}
-                {schedules.length === 0 && (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="py-10 px-4 text-center text-sm text-slate-500 dark:text-slate-400"
-                    >
-                      Nenhum agendamento cadastrado.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -601,7 +870,8 @@ export function LoansView({
               ))}
             </select>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-              Limite total: {formatBRL(selectedLimit)} · Em uso: {formatBRL(selectedUsed)} · Disponível: {formatBRL(selectedAvailable)}
+              Limite total: {formatBRL(selectedLimit)} · Em uso: {formatBRL(selectedUsed)}
+              {selectedScheduledUsed > 0 ? ` · Agendado: ${formatBRL(selectedScheduledUsed)}` : ''} · Disponível: {formatBRL(selectedAvailable)}
             </p>
           </div>
 
@@ -673,11 +943,18 @@ export function LoansView({
                 onChange={(e) => setAmount(Number(e.target.value) || 0)}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
-              {amount > selectedAvailable && (
-                <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
-                  Atenção: ultrapassa o limite disponível da cota.
+              {loanExceedsLimit && (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400 mt-1">
+                  Ultrapassa o limite disponível da cota ({formatBRL(selectedAvailable)}).
                 </p>
               )}
+              {!loanExceedsLimit &&
+                selectedScheduledUsed > 0 &&
+                selectedUsed + selectedScheduledUsed + amount > selectedLimit + 0.01 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
+                    Atenção: somado aos agendamentos pendentes ({formatBRL(selectedScheduledUsed)}), o total ultrapassa o limite da cota.
+                  </p>
+                )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -756,7 +1033,7 @@ export function LoansView({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || loanExceedsLimit || amount <= 0}
               className="px-5 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60 cursor-pointer"
             >
               {saving ? 'Registrando...' : 'Registrar empréstimo'}
@@ -772,7 +1049,12 @@ export function LoansView({
         title="Agendar empréstimo"
         subtitle={`Desistência gera multa de ${caixinha.rules.scheduleCancelPenaltyRate}% sobre os juros previstos.`}
       >
-        <form onSubmit={handleScheduleSubmit} className="space-y-4">
+        <form onSubmit={handleScheduleSubmit} noValidate className="space-y-4">
+          {schError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {schError}
+            </div>
+          )}
           {isAdminView && (
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -780,48 +1062,136 @@ export function LoansView({
               </label>
               <select
                 value={schMemberId}
-                onChange={(e) => setSchMemberId(e.target.value)}
+                onChange={(e) => {
+                  setSchMemberId(e.target.value);
+                  setSchError('');
+                }}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 {activeMembers.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name}
+                    {m.name} — {m.quotas} {m.quotas === 1 ? 'cota' : 'cotas'}
                   </option>
                 ))}
               </select>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          {schTargetMember && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              Limite total: {formatBRL(schLimit)} · Em uso: {formatBRL(schActiveUsed)} · Agendado: {formatBRL(schPendingUsed)} · Disponível: {formatBRL(schAvailable)}
+            </p>
+          )}
+          {caixinha.rules.allowThirdPartyLoans && (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSchBorrowerType('member');
+                    setSchError('');
+                  }}
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    schBorrowerType === 'member'
+                      ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Para o próprio cotista
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSchBorrowerType('third_party');
+                    setSchError('');
+                  }}
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer ${
+                    schBorrowerType === 'third_party'
+                      ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Para terceiro (cotista responde)
+                </button>
+              </div>
+              {schBorrowerType === 'third_party' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Nome do terceiro *"
+                    value={schThirdPartyName}
+                    onChange={(e) => setSchThirdPartyName(formatPersonName(e.target.value))}
+                    className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="(91) 90000-0000"
+                    value={schThirdPartyPhone}
+                    onChange={(e) => setSchThirdPartyPhone(formatPhoneBR(e.target.value))}
+                    className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Valor desejado (R$)
               </label>
-              <input
-                type="number"
-                step="0.01"
-                min="1"
-                required
+              <DecimalInput
                 value={schAmount}
-                onChange={(e) => setSchAmount(Number(e.target.value) || 0)}
+                min={1}
+                required
+                placeholder="500,00"
+                onCommit={(v) => {
+                  setSchAmount(v);
+                  setSchError('');
+                }}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
+              {schExceedsLimit && (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400 mt-1">
+                  Ultrapassa o limite disponível ({formatBRL(schAvailable)}).
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Mês previsto
+                Data prevista
               </label>
-              <select
-                value={schMonth}
-                onChange={(e) => setSchMonth(Number(e.target.value))}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                {MONTH_NAMES.map((m, i) => (
-                  <option key={m} value={i + 1}>
-                    {m}/{caixinha.year}
-                  </option>
-                ))}
-              </select>
+              <input
+                type="date"
+                required
+                min={!isAdminView ? today : undefined}
+                max={!isAdminView ? schMaxDate : undefined}
+                value={schDate}
+                onChange={(e) => {
+                  setSchDate(e.target.value);
+                  setSchError('');
+                }}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
             </div>
+          </div>
+          {isAdminView && schDate && schDate < today && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-400">
+              Atenção: a data selecionada já passou e será sinalizada como expirada para análise do ADM.
+            </p>
+          )}
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Observação (opcional)
+            </label>
+            <input
+              type="text"
+              maxLength={250}
+              placeholder="Ex.: Retirada prevista para reforma"
+              value={schNotes}
+              onChange={(e) => setSchNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
           </div>
           <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
             Multa estimada em caso de desistência:{' '}
@@ -843,10 +1213,10 @@ export function LoansView({
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-5 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+              disabled={saving || !schDate || schExceedsLimit || schAmount <= 0}
+              className="px-5 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60 cursor-pointer"
             >
-              Confirmar agendamento
+              {saving ? 'Salvando...' : 'Confirmar agendamento'}
             </button>
           </div>
         </form>
@@ -1160,14 +1530,16 @@ export function LoansView({
         })()}
       </Modal>
 
-      {/* Modal desistir agendamento */}
+      {/* Modal definir multa de desistência (ADM) */}
       <Modal
         open={Boolean(cancelTarget)}
-        onClose={() => setCancelTarget(null)}
-        title="Desistência de agendamento"
+        onClose={() => {
+          if (!schSaving) setCancelTarget(null);
+        }}
+        title="Definir multa de desistência"
         subtitle={
           cancelTarget
-            ? `Multa prevista (Cláusula 6ª): ${formatBRL(cancelTarget.penaltyAmount)}`
+            ? `${cancelTarget.memberName} · Multa prevista: ${formatBRL(cancelTarget.penaltyAmount)}`
             : ''
         }
         maxWidth="max-w-md"
@@ -1175,33 +1547,380 @@ export function LoansView({
         {cancelTarget && (
           <div className="space-y-3">
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Como deseja registrar a multa de{' '}
+              O participante solicitou desistência deste agendamento. Como deseja cobrar a multa de{' '}
               <strong className="font-mono">{formatBRL(cancelTarget.penaltyAmount)}</strong>?
             </p>
             <div className="flex flex-col gap-2 pt-2">
               <button
+                type="button"
+                disabled={schSaving}
                 onClick={async () => {
                   const m = members.find((x) => x.id === cancelTarget.memberId);
-                  if (m) await onCancelSchedule(cancelTarget, m, false);
-                  setCancelTarget(null);
+                  if (!m) return;
+                  setSchSaving(true);
+                  try {
+                    await onCancelSchedule(cancelTarget, m, false);
+                    setCancelTarget(null);
+                  } finally {
+                    setSchSaving(false);
+                  }
                 }}
-                className="w-full px-4 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                className="w-full px-4 py-2.5 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60 cursor-pointer"
               >
                 Lançar multa para pagamento
               </button>
               <button
+                type="button"
+                disabled={schSaving}
                 onClick={async () => {
                   const m = members.find((x) => x.id === cancelTarget.memberId);
-                  if (m) await onCancelSchedule(cancelTarget, m, true);
-                  setCancelTarget(null);
+                  if (!m) return;
+                  setSchSaving(true);
+                  try {
+                    await onCancelSchedule(cancelTarget, m, true);
+                    setCancelTarget(null);
+                  } finally {
+                    setSchSaving(false);
+                  }
                 }}
-                className="w-full px-4 py-2.5 text-sm font-semibold rounded-lg border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                className="w-full px-4 py-2.5 text-sm font-semibold rounded-lg border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-60 cursor-pointer"
               >
                 Converter multa em empréstimo (gera juros)
               </button>
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal confirmar desistência (Participante) */}
+      <Modal
+        open={Boolean(withdrawTarget)}
+        onClose={() => {
+          if (!schSaving) setWithdrawTarget(null);
+        }}
+        title="Confirmar desistência"
+        subtitle={
+          withdrawTarget
+            ? `Agendamento de ${formatBRL(withdrawTarget.amount)} para ${formatDateBR(
+                getScheduleTargetDate(withdrawTarget, caixinha.rules.dueDay)
+              )}`
+            : ''
+        }
+        maxWidth="max-w-md"
+      >
+        {withdrawTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Ao solicitar a desistência, será prevista multa de{' '}
+              <strong className="font-mono">{formatBRL(withdrawTarget.penaltyAmount)}</strong>. O
+              administrador irá definir se a multa será lançada como valor fixo para pagamento ou
+              convertida em empréstimo.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={schSaving}
+                onClick={() => setWithdrawTarget(null)}
+                className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={schSaving}
+                onClick={async () => {
+                  setSchSaving(true);
+                  try {
+                    await onRequestWithdrawSchedule(withdrawTarget);
+                    setWithdrawTarget(null);
+                  } finally {
+                    setSchSaving(false);
+                  }
+                }}
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-red-700 hover:bg-red-800 text-white disabled:opacity-60 cursor-pointer"
+              >
+                {schSaving ? 'Enviando...' : 'Confirmar desistência'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Modal reagendar empréstimo (ADM) */}
+      <Modal
+        open={Boolean(rescheduleTarget)}
+        onClose={() => {
+          if (!schSaving) setRescheduleTarget(null);
+        }}
+        title="Reagendar empréstimo"
+        subtitle={
+          rescheduleTarget
+            ? `${rescheduleTarget.memberName} · ${formatBRL(rescheduleTarget.amount)}`
+            : ''
+        }
+        maxWidth="max-w-sm"
+      >
+        {rescheduleTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!rescheduleDate) return;
+              setSchSaving(true);
+              try {
+                await onReschedule(rescheduleTarget, rescheduleDate);
+                setRescheduleTarget(null);
+              } finally {
+                setSchSaving(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Nova data prevista
+              </label>
+              <input
+                type="date"
+                required
+                value={rescheduleDate}
+                onChange={(e) => setRescheduleDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={schSaving}
+                onClick={() => setRescheduleTarget(null)}
+                className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={schSaving || !rescheduleDate}
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60 cursor-pointer"
+              >
+                {schSaving ? 'Salvando...' : 'Salvar nova data'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Modal cancelar agendamento expirado sem multa (ADM) */}
+      <Modal
+        open={Boolean(cancelExpiredTarget)}
+        onClose={() => {
+          if (!schSaving) setCancelExpiredTarget(null);
+        }}
+        title="Cancelar agendamento expirado"
+        subtitle={
+          cancelExpiredTarget
+            ? `${cancelExpiredTarget.memberName} · ${formatBRL(cancelExpiredTarget.amount)}`
+            : ''
+        }
+        maxWidth="max-w-md"
+      >
+        {cancelExpiredTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Este agendamento passou da data prevista (
+              {formatDateBR(getScheduleTargetDate(cancelExpiredTarget, caixinha.rules.dueDay))}).
+              Ao cancelar por aqui, <strong>não será gerada multa</strong> para o participante (por
+              exemplo, quando não há saldo disponível no caixa).
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={schSaving}
+                onClick={() => setCancelExpiredTarget(null)}
+                className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={schSaving}
+                onClick={async () => {
+                  setSchSaving(true);
+                  try {
+                    await onCancelExpiredSchedule(cancelExpiredTarget);
+                    setCancelExpiredTarget(null);
+                  } finally {
+                    setSchSaving(false);
+                  }
+                }}
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-red-700 hover:bg-red-800 text-white disabled:opacity-60 cursor-pointer"
+              >
+                {schSaving ? 'Cancelando...' : 'Cancelar sem multa'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Modal efetivar agendamento (ADM) */}
+      <Modal
+        open={Boolean(convertTarget)}
+        onClose={() => {
+          if (!schSaving) setConvertTarget(null);
+        }}
+        title="Efetivar agendamento"
+        subtitle={
+          convertTarget
+            ? `${convertTarget.memberName} · ${formatBRL(convertTarget.amount)}`
+            : ''
+        }
+        maxWidth="max-w-md"
+      >
+        {convertTarget && (() => {
+          const member = members.find((x) => x.id === convertTarget.memberId);
+          const memberLimit = member ? getMemberLoanLimit(member, caixinha.rules) : 0;
+          const memberActiveUsed = member ? getMemberActiveLoanTotal(member.id, loans) : 0;
+          const memberAvailable = Math.max(0, memberLimit - memberActiveUsed);
+          const exceedsLimit = convertTarget.amount > memberAvailable + 0.01;
+          const monthlyInterest = (convertTarget.amount * caixinha.rules.loanInterestRate) / 100;
+          const scheduledDateLabel = formatDateBR(
+            getScheduleTargetDate(convertTarget, caixinha.rules.dueDay)
+          );
+
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!member || exceedsLimit || !convertDate) return;
+                setSchSaving(true);
+                try {
+                  await onConvertSchedule(convertTarget, member, convertDate);
+                  setConvertTarget(null);
+                } finally {
+                  setSchSaving(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Tomador:</span>
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                    {convertTarget.borrowerType === 'third_party'
+                      ? `Terceiro: ${convertTarget.thirdPartyName || '—'}`
+                      : 'Próprio cotista'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Data agendada:</span>
+                  <span className="font-mono text-slate-900 dark:text-slate-100">
+                    {scheduledDateLabel}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Limite disponível:</span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      exceedsLimit
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {formatBRL(memberAvailable)} / {formatBRL(memberLimit)}
+                  </span>
+                </div>
+              </div>
+
+              {exceedsLimit && (
+                <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+                  Não é possível efetivar: o valor ({formatBRL(convertTarget.amount)}) ultrapassa o limite disponível da cota ({formatBRL(memberAvailable)}).
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Data efetiva do empréstimo
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setConvertDate(today)}
+                    className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    Usar hoje
+                  </button>
+                </div>
+                <input
+                  type="date"
+                  required
+                  value={convertDate}
+                  onChange={(e) => setConvertDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">1º vencimento de juros:</span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {formatDateBR(convertCutoffPreview.dueDate)}
+                  </span>
+                </div>
+                {convertSchedulePreview.length > 0 ? (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Último vencimento (até {formatDateBR(caixinha.rules.settlementDate)}):
+                      </span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                        {formatDateBR(
+                          convertSchedulePreview[convertSchedulePreview.length - 1].dueDate
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Juros mensais ({caixinha.rules.loanInterestRate}%):
+                      </span>
+                      <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                        {formatBRL(monthlyInterest)}/mês
+                      </span>
+                    </div>
+                    <div className="flex justify-between pt-1 border-t border-slate-200 dark:border-slate-800">
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        Lançamentos gerados ({convertSchedulePreview.length}{' '}
+                        {convertSchedulePreview.length === 1 ? 'mês' : 'meses'}):
+                      </span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                        {formatBRL(monthlyInterest * convertSchedulePreview.length)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400 pt-1">
+                    Com a data informada e a regra de corte, o 1º vencimento ({formatDateBR(convertCutoffPreview.dueDate)}) ultrapassa a data limite de quitação ({formatDateBR(caixinha.rules.settlementDate)}). Nenhuma parcela de juros será gerada.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={schSaving}
+                  onClick={() => setConvertTarget(null)}
+                  className="px-4 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={schSaving || !member || exceedsLimit || !convertDate}
+                  className="px-4 py-2 text-sm font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60 cursor-pointer"
+                >
+                  {schSaving ? 'Efetivando...' : 'Confirmar efetivação'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </div>
   );

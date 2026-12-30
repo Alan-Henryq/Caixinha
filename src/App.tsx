@@ -44,12 +44,15 @@ import {
   computeMinInterestOffsetMap,
   formatCaixinhaLabel,
   getCaixinhaCode,
+  isScheduleExpired,
+  todayISO,
 } from './lib/finance';
 import {
   addCustomLedgerEntry,
   addMemberToCaixinha,
   addRaffleWinner,
   approveJoinRequest,
+  cancelExpiredScheduleWithoutPenalty,
   cancelLoanSchedule,
   convertScheduleToLoan,
   createCaixinha,
@@ -76,6 +79,8 @@ import {
   markLedgerEntryPaid,
   reassignJoinRequestCaixinha,
   rejectJoinRequest,
+  requestScheduleWithdrawal,
+  rescheduleLoanSchedule,
   revertWaivedLedgerEntry,
   reviewReceipt,
   setUserProfileDisabled,
@@ -148,6 +153,7 @@ function MainApp() {
   const [allJoinRequests, setAllJoinRequests] = useState<JoinRequest[]>([]);
 
   const [section, setSection] = useState<AppSection>('home');
+  const [loansTab, setLoansTab] = useState<'loans' | 'schedules'>('loans');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [uploadEntry, setUploadEntry] = useState<LedgerEntry | null>(null);
@@ -532,6 +538,16 @@ function MainApp() {
     [allJoinRequests]
   );
 
+  const pendingScheduleAlertsCount = useMemo(() => {
+    if (!activeCaixinha) return 0;
+    const today = todayISO();
+    return schedules.filter(
+      (s) =>
+        s.status === 'cancel_requested' ||
+        isScheduleExpired(s, today, activeCaixinha.rules.dueDay)
+    ).length;
+  }, [schedules, activeCaixinha]);
+
   const handleExecuteReset = useCallback(
     async (request: ResetRequest, onProgress: (msg: string) => void) => {
       if (!firebaseUser || !isMaster) return;
@@ -609,7 +625,15 @@ function MainApp() {
       icon: <FileCheck2 className="w-4 h-4" />,
       badge: isAdminOfActive && pendingReceiptsCount > 0 ? pendingReceiptsCount : undefined,
     });
-    list.push({ id: 'loans', label: 'Empréstimos', icon: <Banknote className="w-4 h-4" /> });
+    list.push({
+      id: 'loans',
+      label: 'Empréstimos',
+      icon: <Banknote className="w-4 h-4" />,
+      badge:
+        isAdminOfActive && canManageLoans && pendingScheduleAlertsCount > 0
+          ? pendingScheduleAlertsCount
+          : undefined,
+    });
     list.push({ id: 'raffles', label: 'Rifas e sorteios', icon: <Ticket className="w-4 h-4" /> });
     if (isAdminOfActive) {
       list.push({ id: 'closing', label: 'Fechamento', icon: <Calculator className="w-4 h-4" /> });
@@ -629,7 +653,15 @@ function MainApp() {
     list.push({ id: 'my_profile', label: 'Meu PIX e perfil', icon: <KeyRound className="w-4 h-4" /> });
     list.push({ id: 'about', label: 'Sobre e orientações', icon: <Info className="w-4 h-4" /> });
     return list;
-  }, [isAdminOfActive, isMaster, pendingReceiptsCount, pendingActiveJoinCount, pendingAllJoinCount]);
+  }, [
+    isAdminOfActive,
+    isMaster,
+    canManageLoans,
+    pendingReceiptsCount,
+    pendingActiveJoinCount,
+    pendingAllJoinCount,
+    pendingScheduleAlertsCount,
+  ]);
 
   if (!authReady) {
     return (
@@ -1150,9 +1182,14 @@ function MainApp() {
                   members={members}
                   ledger={ledger}
                   loans={loans}
+                  schedules={schedules}
                   raffles={raffles}
                   receipts={receipts}
                   onNavigate={setSection}
+                  onOpenSchedules={() => {
+                    setLoansTab('schedules');
+                    setSection('loans');
+                  }}
                   onEditPix={() => setSection('settings')}
                   onOpenSimulator={() => setSimulatorOpen(true)}
                   onOpenInvite={isAdminOfActive ? () => setInviteModalOpen(true) : undefined}
@@ -1346,6 +1383,8 @@ function MainApp() {
                   ledger={ledger}
                   loans={loans}
                   schedules={schedules}
+                  initialTab={loansTab}
+                  onTabChange={setLoansTab}
                   onOpenSimulator={() => setSimulatorOpen(true)}
                   onCreateLoan={async (member, input) => {
                     try {
@@ -1418,6 +1457,35 @@ function MainApp() {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
                   }}
+                  onRequestWithdrawSchedule={async (sch) => {
+                    try {
+                      await requestScheduleWithdrawal(activeCaixinha.id, sch.id);
+                      notify(
+                        'Desistência solicitada! O administrador irá definir a forma de cobrança da multa.'
+                      );
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onReschedule={async (sch, newTargetDate) => {
+                    try {
+                      await rescheduleLoanSchedule(activeCaixinha.id, sch.id, newTargetDate);
+                      notify('Agendamento reagendado com sucesso.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
+                  onCancelExpiredSchedule={async (sch) => {
+                    try {
+                      await cancelExpiredScheduleWithoutPenalty(activeCaixinha.id, sch.id);
+                      notify('Agendamento expirado cancelado sem multa.');
+                      await refreshActiveData();
+                    } catch (err) {
+                      notify(parseFirestoreErrorMessage(err), 'error');
+                    }
+                  }}
                   onCancelSchedule={async (sch, member, convert) => {
                     try {
                       await cancelLoanSchedule(activeCaixinha, sch, member, convert);
@@ -1431,10 +1499,18 @@ function MainApp() {
                       notify(parseFirestoreErrorMessage(err), 'error');
                     }
                   }}
-                  onConvertSchedule={async (sch, member) => {
+                  onConvertSchedule={async (sch, member, loanDate) => {
                     try {
-                      await convertScheduleToLoan(activeCaixinha, sch, member);
-                      notify('Agendamento efetivado como empréstimo.');
+                      await convertScheduleToLoan(activeCaixinha, sch, member, loanDate);
+                      const count = calculateLoanInterestSchedule(
+                        loanDate || sch.targetDate || '',
+                        activeCaixinha.rules
+                      ).length;
+                      notify(
+                        count > 0
+                          ? `Agendamento efetivado e ${count} parcela${count === 1 ? '' : 's'} de juros gerada${count === 1 ? '' : 's'}.`
+                          : 'Agendamento efetivado como empréstimo (nenhuma parcela de juros antes da quitação).'
+                      );
                       await refreshActiveData();
                     } catch (err) {
                       notify(parseFirestoreErrorMessage(err), 'error');

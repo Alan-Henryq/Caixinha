@@ -5,6 +5,7 @@ import {
   LedgerEntry,
   LedgerType,
   Loan,
+  LoanSchedule,
   Member,
   PixKeyType,
   Raffle,
@@ -589,6 +590,25 @@ export function isEntryOverdue(
   return entry.status === 'overdue' || entry.dueDate < referenceDateISO;
 }
 
+export function getScheduleTargetDate(
+  schedule: Pick<LoanSchedule, 'targetDate' | 'targetYear' | 'targetMonth'>,
+  fallbackDueDay = 2
+): string {
+  if (schedule.targetDate && /^\d{4}-\d{2}-\d{2}$/.test(schedule.targetDate)) {
+    return schedule.targetDate;
+  }
+  return buildIsoDate(schedule.targetYear, schedule.targetMonth, fallbackDueDay);
+}
+
+export function isScheduleExpired(
+  schedule: Pick<LoanSchedule, 'status' | 'targetDate' | 'targetYear' | 'targetMonth'>,
+  referenceDateISO = todayISO(),
+  fallbackDueDay = 2
+): boolean {
+  if (schedule.status !== 'scheduled') return false;
+  return getScheduleTargetDate(schedule, fallbackDueDay) < referenceDateISO;
+}
+
 export function getMemberLoanLimit(member: Member, rules: CaixinhaRules): number {
   return Math.max(0, member.quotas) * rules.loanLimitPerQuota;
 }
@@ -597,6 +617,12 @@ export function getMemberActiveLoanTotal(memberId: string, loans: Loan[]): numbe
   return loans
     .filter((l) => l.memberId === memberId && l.status === 'active')
     .reduce((acc, l) => acc + l.remainingPrincipal, 0);
+}
+
+export function getMemberScheduledPendingTotal(memberId: string, schedules: LoanSchedule[]): number {
+  return schedules
+    .filter((s) => s.memberId === memberId && s.status === 'scheduled')
+    .reduce((acc, s) => acc + s.amount, 0);
 }
 
 export interface MemberClosingRow {
