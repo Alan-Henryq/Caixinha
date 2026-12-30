@@ -8,12 +8,20 @@ import {
   PixKeyType,
 } from '../types';
 import { Modal } from './Modal';
+import { DecimalInput, IntInput } from './IntInput';
 import {
   formatDateBR,
   getCaixinhaCycleWarnings,
   MONTH_SHORT,
   suggestCycleDates,
 } from '../lib/finance';
+import {
+  formatPersonName,
+  formatPixKey,
+  getPixPlaceholder,
+  normalizePersonName,
+  validatePixKey,
+} from '../lib/formatters';
 
 export function CreateCaixinhaModal({
   open,
@@ -34,6 +42,7 @@ export function CreateCaixinhaModal({
   const [year, setYear] = useState(defaultYear);
   const [rules, setRules] = useState<CaixinhaRules>(() => buildDefaultRules(defaultYear));
   const [pix, setPix] = useState<OfficialPix>({ ...EMPTY_OFFICIAL_PIX });
+  const [pixError, setPixError] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -101,27 +110,46 @@ export function CreateCaixinhaModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    setPixError('');
     if (name.trim().length < 2) {
       setError('Informe um nome com pelo menos 2 caracteres.');
       return;
     }
+
+    const pixErr = validatePixKey(pix.key, pix.keyType, 'PIX oficial');
+    if (pixErr) {
+      setPixError(pixErr);
+      setError(pixErr);
+      return;
+    }
+
+    const finalRules: CaixinhaRules = {
+      ...rules,
+      minInterestDueDates: rules.minInterestDueDates.slice(0, rules.minInterestInstallmentCount),
+    };
+    const finalPix: OfficialPix = {
+      ...pix,
+      key: pix.key.trim(),
+      holderName: normalizePersonName(pix.holderName || ''),
+      bankName: (pix.bankName || '').trim(),
+      account: (pix.account || '').trim(),
+    };
+
     setError('');
     setSaving(true);
     try {
       await onSubmit({
         name: name.trim(),
         year,
-        rules: {
-          ...rules,
-          minInterestDueDates: rules.minInterestDueDates.slice(
-            0,
-            rules.minInterestInstallmentCount
-          ),
-        },
-        officialPix: pix,
+        rules: finalRules,
+        officialPix: finalPix,
       });
+      const fresh = buildDefaultRules(defaultYear);
       setName('');
+      setYear(defaultYear);
+      setRules(fresh);
       setPix({ ...EMPTY_OFFICIAL_PIX });
+      setPixError('');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao criar caixinha.');
@@ -164,13 +192,12 @@ export function CreateCaixinhaModal({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Ano / Ciclo *
               </label>
-              <input
-                type="number"
+              <IntInput
                 min={2020}
                 max={2100}
                 required
                 value={year}
-                onChange={(e) => handleYearChange(Number(e.target.value) || defaultYear)}
+                onCommit={handleYearChange}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
@@ -194,12 +221,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Nº de parcelas
               </label>
-              <input
-                type="number"
+              <IntInput
                 min={1}
                 max={60}
                 value={rules.installmentCount}
-                onChange={(e) => handleInstallmentCountChange(Number(e.target.value) || 1)}
+                onCommit={handleInstallmentCountChange}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -207,14 +233,10 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Valor mensal (R$)
               </label>
-              <input
-                type="number"
-                step="0.01"
+              <DecimalInput
                 min={1}
                 value={rules.installmentAmount}
-                onChange={(e) =>
-                  setRules({ ...rules, installmentAmount: Math.max(1, Number(e.target.value) || 1) })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, installmentAmount: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -238,12 +260,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Dia vencimento
               </label>
-              <input
-                type="number"
+              <IntInput
                 min={1}
                 max={28}
                 value={rules.dueDay}
-                onChange={(e) => handleDueDayChange(Number(e.target.value) || 1)}
+                onCommit={handleDueDayChange}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -251,15 +272,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Juros atraso (%)
               </label>
-              <input
-                type="number"
-                step="0.1"
+              <DecimalInput
                 min={0}
                 max={100}
                 value={rules.lateInterestRate}
-                onChange={(e) =>
-                  setRules({ ...rules, lateInterestRate: Math.max(0, Number(e.target.value) || 0) })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, lateInterestRate: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -317,17 +334,10 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Valor mínimo por cota (R$)
               </label>
-              <input
-                type="number"
-                step="0.01"
+              <DecimalInput
                 min={0}
                 value={rules.minInterestPerQuota}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    minInterestPerQuota: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, minInterestPerQuota: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -335,12 +345,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Nº de parcelas (livre)
               </label>
-              <input
-                type="number"
+              <IntInput
                 min={1}
                 max={12}
                 value={rules.minInterestInstallmentCount}
-                onChange={(e) => handleMinIntCountChange(Number(e.target.value) || 1)}
+                onCommit={handleMinIntCountChange}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -376,15 +385,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Taxa mensal (%)
               </label>
-              <input
-                type="number"
-                step="0.1"
+              <DecimalInput
                 min={0}
                 max={100}
                 value={rules.loanInterestRate}
-                onChange={(e) =>
-                  setRules({ ...rules, loanInterestRate: Math.max(0, Number(e.target.value) || 0) })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, loanInterestRate: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -392,17 +397,10 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Limite / cota (R$)
               </label>
-              <input
-                type="number"
-                step="10"
+              <DecimalInput
                 min={0}
                 value={rules.loanLimitPerQuota}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    loanLimitPerQuota: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, loanLimitPerQuota: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -410,17 +408,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Dia de corte
               </label>
-              <input
-                type="number"
+              <IntInput
                 min={1}
                 max={30}
                 value={rules.loanCutoffDay}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    loanCutoffDay: Math.min(30, Math.max(1, Number(e.target.value) || 25)),
-                  })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, loanCutoffDay: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -447,16 +439,12 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Multa desist. (%)
               </label>
-              <input
-                type="number"
+              <DecimalInput
                 min={0}
                 max={100}
                 value={rules.scheduleCancelPenaltyRate}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    scheduleCancelPenaltyRate: Math.max(0, Number(e.target.value) || 0),
-                  })
+                onCommit={(next) =>
+                  setRules((prev) => ({ ...prev, scheduleCancelPenaltyRate: next }))
                 }
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
@@ -483,14 +471,10 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Valor por cota (R$)
               </label>
-              <input
-                type="number"
-                step="0.01"
+              <DecimalInput
                 min={0}
                 value={rules.raffleAmount}
-                onChange={(e) =>
-                  setRules({ ...rules, raffleAmount: Math.max(0, Number(e.target.value) || 0) })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, raffleAmount: next }))}
                 className="w-full px-3 py-1.5 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -527,17 +511,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Meses p/ desligar
               </label>
-              <input
-                type="number"
+              <IntInput
                 min={1}
                 max={12}
                 value={rules.dropoutDelayMonths}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    dropoutDelayMonths: Math.max(1, Number(e.target.value) || 2),
-                  })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, dropoutDelayMonths: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -545,17 +523,11 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Retorno desist. (%)
               </label>
-              <input
-                type="number"
+              <DecimalInput
                 min={0}
                 max={100}
                 value={rules.dropoutRefundRate}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    dropoutRefundRate: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                  })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, dropoutRefundRate: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -563,17 +535,10 @@ export function CreateCaixinhaModal({
               <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
                 Taxa admin/cota (R$)
               </label>
-              <input
-                type="number"
-                step="0.01"
+              <DecimalInput
                 min={0}
                 value={rules.adminFeePerQuota}
-                onChange={(e) =>
-                  setRules({
-                    ...rules,
-                    adminFeePerQuota: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
+                onCommit={(next) => setRules((prev) => ({ ...prev, adminFeePerQuota: next }))}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -613,7 +578,15 @@ export function CreateCaixinhaModal({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <select
               value={pix.keyType}
-              onChange={(e) => setPix({ ...pix, keyType: e.target.value as PixKeyType })}
+              onChange={(e) => {
+                const nextType = e.target.value as PixKeyType;
+                setPix((prev) => ({
+                  ...prev,
+                  keyType: nextType,
+                  key: formatPixKey(prev.key, nextType),
+                }));
+                setPixError('');
+              }}
               className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
               <option value="random">Chave aleatória</option>
@@ -623,16 +596,32 @@ export function CreateCaixinhaModal({
             </select>
             <input
               type="text"
-              placeholder="Chave PIX"
+              inputMode={
+                pix.keyType === 'cpf'
+                  ? 'numeric'
+                  : pix.keyType === 'phone'
+                    ? 'tel'
+                    : pix.keyType === 'email'
+                      ? 'email'
+                      : 'text'
+              }
+              placeholder={getPixPlaceholder(pix.keyType)}
               value={pix.key}
-              onChange={(e) => setPix({ ...pix, key: e.target.value })}
-              className="sm:col-span-2 px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              onChange={(e) => {
+                setPix({ ...pix, key: formatPixKey(e.target.value, pix.keyType) });
+                setPixError('');
+              }}
+              className={`sm:col-span-2 px-3 py-2 text-sm font-mono rounded-lg border bg-white dark:bg-slate-950 ${
+                pixError
+                  ? 'border-red-400 dark:border-red-700'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
             />
             <input
               type="text"
               placeholder="Nome do titular"
               value={pix.holderName}
-              onChange={(e) => setPix({ ...pix, holderName: e.target.value })}
+              onChange={(e) => setPix({ ...pix, holderName: formatPersonName(e.target.value) })}
               className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
             <input
@@ -650,6 +639,9 @@ export function CreateCaixinhaModal({
               className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
           </div>
+          {pixError && (
+            <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{pixError}</p>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-200 dark:border-slate-800">

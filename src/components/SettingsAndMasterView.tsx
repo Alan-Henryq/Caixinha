@@ -23,6 +23,7 @@ import {
   suggestCycleDates,
 } from '../lib/finance';
 import { ConfirmModal } from './Modal';
+import { DecimalInput, IntInput } from './IntInput';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 import { UserManagementPanel } from './UserManagementPanel';
 import { ResetRequest, SystemResetPanel } from './SystemResetPanel';
@@ -273,11 +274,12 @@ export function SettingsView({
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Ano</label>
-            <input
-              type="number"
+            <IntInput
               disabled={!canEditRules}
+              min={2020}
+              max={2100}
               value={year}
-              onChange={(e) => setYear(Number(e.target.value) || caixinha.year)}
+              onCommit={setYear}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
@@ -334,58 +336,55 @@ export function SettingsView({
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Nº parcelas</label>
-            <input
-              type="number"
+            <IntInput
               disabled={!canEditRules}
               min={1}
               max={60}
               value={rules.installmentCount}
-              onChange={(e) => setRules({ ...rules, installmentCount: Math.max(1, Number(e.target.value) || 1) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, installmentCount: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Valor mensal (R$)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
-              step="0.01"
+              min={1}
               value={rules.installmentAmount}
-              onChange={(e) => setRules({ ...rules, installmentAmount: Math.max(1, Number(e.target.value) || 1) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, installmentAmount: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Dia venc.</label>
-            <input
-              type="number"
+            <IntInput
               disabled={!canEditRules}
               min={1}
               max={28}
               value={rules.dueDay}
-              onChange={(e) => setRules({ ...rules, dueDay: Math.min(28, Math.max(1, Number(e.target.value) || 1)) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, dueDay: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Juros atraso (%)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
-              step="0.1"
+              min={0}
+              max={100}
               value={rules.lateInterestRate}
-              onChange={(e) => setRules({ ...rules, lateInterestRate: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, lateInterestRate: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Juros empr. (%)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
-              step="0.1"
+              min={0}
+              max={100}
               value={rules.loanInterestRate}
-              onChange={(e) => setRules({ ...rules, loanInterestRate: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, loanInterestRate: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
@@ -394,47 +393,44 @@ export function SettingsView({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Meta juros / cota (R$)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
-              step="0.01"
+              min={0}
               value={rules.minInterestPerQuota}
-              onChange={(e) => setRules({ ...rules, minInterestPerQuota: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, minInterestPerQuota: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Parcelas meta juros</label>
-            <input
-              type="number"
+            <IntInput
               disabled={!canEditRules}
               min={1}
               max={12}
               value={rules.minInterestInstallmentCount}
-              onChange={(e) => handleMinIntCountChange(Number(e.target.value) || 1)}
+              onCommit={handleMinIntCountChange}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Limite empr./cota</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
+              min={0}
               value={rules.loanLimitPerQuota}
-              onChange={(e) => setRules({ ...rules, loanLimitPerQuota: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, loanLimitPerQuota: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Dia corte / exceção</label>
             <div className="grid grid-cols-2 gap-1.5">
-              <input
-                type="number"
+              <IntInput
                 disabled={!canEditRules}
                 min={1}
                 max={30}
                 value={rules.loanCutoffDay}
-                onChange={(e) => setRules({ ...rules, loanCutoffDay: Math.max(1, Number(e.target.value) || 25) })}
+                onCommit={(next) => setRules((prev) => ({ ...prev, loanCutoffDay: next }))}
                 className="w-full px-2 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
               />
               <select
@@ -476,32 +472,35 @@ export function SettingsView({
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Multa agend. (%)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
+              min={0}
+              max={100}
               value={rules.scheduleCancelPenaltyRate}
-              onChange={(e) => setRules({ ...rules, scheduleCancelPenaltyRate: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) =>
+                setRules((prev) => ({ ...prev, scheduleCancelPenaltyRate: next }))
+              }
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Retorno desist. (%)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
+              min={0}
+              max={100}
               value={rules.dropoutRefundRate}
-              onChange={(e) => setRules({ ...rules, dropoutRefundRate: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, dropoutRefundRate: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">Taxa admin (R$)</label>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
-              step="0.01"
+              min={0}
               value={rules.adminFeePerQuota}
-              onChange={(e) => setRules({ ...rules, adminFeePerQuota: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, adminFeePerQuota: next }))}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
@@ -532,12 +531,11 @@ export function SettingsView({
             <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Meses com rifa programada (R$ {rules.raffleAmount.toFixed(2)}/cota)
             </span>
-            <input
-              type="number"
+            <DecimalInput
               disabled={!canEditRules}
-              step="0.01"
+              min={0}
               value={rules.raffleAmount}
-              onChange={(e) => setRules({ ...rules, raffleAmount: Math.max(0, Number(e.target.value) || 0) })}
+              onCommit={(next) => setRules((prev) => ({ ...prev, raffleAmount: next }))}
               className="w-28 px-2.5 py-1 text-xs font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
             />
           </div>
