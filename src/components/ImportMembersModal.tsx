@@ -5,6 +5,7 @@ import { fetchMembersForCaixinha } from '../lib/db';
 import { formatCaixinhaLabel, normalizeEmail } from '../lib/finance';
 import { parseFirestoreErrorMessage } from '../lib/firebase';
 import { Modal } from './Modal';
+import { CaixinhaLoader } from './CaixinhaLoader';
 
 const CAIXINHA_STATUS_LABEL: Record<Caixinha['status'], string> = {
   active: 'Ativa',
@@ -256,10 +257,11 @@ export function ImportMembersModal({
         {/* Lista */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-[340px] overflow-y-auto">
           {loadingSource ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Carregando participantes...
-            </div>
+            <CaixinhaLoader
+              size="sm"
+              message="Carregando participantes"
+              className="py-6"
+            />
           ) : loadError ? (
             <div className="p-6 text-center text-sm text-red-600 dark:text-red-400">
               {loadError}

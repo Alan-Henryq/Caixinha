@@ -34,7 +34,7 @@ export function OfficialPixBanner({
     }
   }
 
-  if (!pix.key && !pix.account) {
+  if (!pix.key && !pix.agency && !pix.account) {
     if (!canEdit) return null;
     return (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30">
@@ -80,11 +80,16 @@ export function OfficialPixBanner({
                 <span>{pix.accountType}</span>
               </>
             )}
-            {pix.agency && pix.account && (
+            {(pix.agency || pix.account) && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
-                  Ag. {pix.agency} / Conta {pix.account}
+                  {[
+                    pix.agency ? `Ag. ${pix.agency}` : '',
+                    pix.account ? `Conta ${pix.account}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' / ')}
                 </span>
               </>
             )}

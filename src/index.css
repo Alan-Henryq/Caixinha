@@ -57,3 +57,214 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);
 }
+
+/* Animação leve do CaixinhaLoader (cofre recebendo dinheiro) */
+@keyframes cf-safe-bob {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(1.8px);
+  }
+  46% {
+    transform: translateY(-0.5px);
+  }
+  72% {
+    transform: translateY(1.4px);
+  }
+  88% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes cf-shadow-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  30%, 72% {
+    transform: scale(1.045, 1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes cf-fall-bill-1 {
+  0% {
+    transform: translate(128px, 6px) rotate(36deg) scale(0.92);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  65% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(86px, 112px) rotate(-14deg) scale(0.86);
+    opacity: 0.95;
+  }
+}
+
+@keyframes cf-fall-bill-2 {
+  0% {
+    transform: translate(144px, 14px) rotate(-28deg) scale(0.88);
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  68% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(96px, 116px) rotate(16deg) scale(0.84);
+    opacity: 0.95;
+  }
+}
+
+@keyframes cf-fall-coin-1 {
+  0% {
+    transform: translate(118px, 12px) rotate(-22deg) scale(0.9);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(89px, 114px) rotate(24deg) scale(0.84);
+    opacity: 1;
+  }
+}
+
+@keyframes cf-fall-coin-2 {
+  0% {
+    transform: translate(142px, 24px) rotate(20deg) scale(0.88);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(99px, 116px) rotate(-18deg) scale(0.82);
+    opacity: 1;
+  }
+}
+
+@keyframes cf-fall-coin-3 {
+  0% {
+    transform: translate(106px, 18px) rotate(-15deg) scale(0.84);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(82px, 108px) rotate(14deg) scale(0.8);
+    opacity: 1;
+  }
+}
+
+@keyframes cf-trail-fade {
+  0%, 100% {
+    opacity: 0.25;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    opacity: 0.85;
+    stroke-dashoffset: -12;
+  }
+}
+
+@keyframes cf-spark-pop {
+  0%, 60%, 100% {
+    transform: scale(0);
+    opacity: 0;
+  }
+  72% {
+    transform: scale(1.1);
+    opacity: 0.95;
+  }
+  88% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+}
+
+@keyframes cf-dot-bounce {
+  0%, 80%, 100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  40% {
+    transform: translateY(-2.5px);
+    opacity: 1;
+  }
+}
+
+.cf-loader-safe {
+  animation: cf-safe-bob 2.2s ease-in-out infinite;
+}
+
+.cf-loader-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cf-shadow-pulse 2.2s ease-in-out infinite;
+}
+
+.cf-loader-drop {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+
+.cf-loader-bill-1 {
+  animation: cf-fall-bill-1 1.9s cubic-bezier(0.32, 0.08, 0.68, 0.95) infinite;
+}
+
+.cf-loader-bill-2 {
+  animation: cf-fall-bill-2 1.9s cubic-bezier(0.32, 0.08, 0.68, 0.95) -0.95s infinite;
+}
+
+.cf-loader-coin-1 {
+  animation: cf-fall-coin-1 1.5s cubic-bezier(0.36, 0.06, 0.72, 0.96) -0.3s infinite;
+}
+
+.cf-loader-coin-2 {
+  animation: cf-fall-coin-2 1.65s cubic-bezier(0.36, 0.06, 0.72, 0.96) -1.05s infinite;
+}
+
+.cf-loader-coin-3 {
+  animation: cf-fall-coin-3 1.4s cubic-bezier(0.36, 0.06, 0.72, 0.96) -0.75s infinite;
+}
+
+.cf-loader-trail {
+  stroke-dasharray: 18 14;
+  animation: cf-trail-fade 1.6s ease-in-out infinite;
+}
+
+.cf-loader-trail-delay {
+  animation-delay: -0.8s;
+}
+
+.cf-loader-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cf-spark-pop 1.9s ease-out infinite;
+}
+
+.cf-loader-spark-delay {
+  animation-delay: -0.95s;
+}
+
+.cf-loader-dot {
+  animation: cf-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.cf-loader-dot-2 {
+  animation-delay: 0.16s;
+}
+
+.cf-loader-dot-3 {
+  animation-delay: 0.32s;
+}
+

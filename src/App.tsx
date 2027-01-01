@@ -119,6 +119,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SimulatorModal } from './components/SimulatorModal';
 import { InviteLinkModal } from './components/InviteLinkModal';
+import { CaixinhaLoader } from './components/CaixinhaLoader';
 import { consumeSharedReceipt, readSharedReceiptFlagFromUrl } from './lib/sharedReceipt';
 
 function MainApp() {
@@ -665,9 +666,12 @@ function MainApp() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="text-sm text-slate-500 dark:text-slate-400">Carregando...</div>
-      </div>
+      <CaixinhaLoader
+        fullScreen
+        size="lg"
+        message="Carregando"
+        subtitle="Abrindo o Caixinha Fácil..."
+      />
     );
   }
 
@@ -695,9 +699,12 @@ function MainApp() {
 
   if (!profile) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="text-sm text-slate-500 dark:text-slate-400">Carregando perfil...</div>
-      </div>
+      <CaixinhaLoader
+        fullScreen
+        size="lg"
+        message="Carregando perfil"
+        subtitle="Preparando suas caixinhas e informações..."
+      />
     );
   }
 
@@ -1161,15 +1168,12 @@ function MainApp() {
               </div>
             )
           ) : loadingWorkspace && members.length === 0 && section !== 'my_profile' && section !== 'about' && section !== 'pre_register' ? (
-            <div className="space-y-4 animate-pulse">
-              <div className="h-20 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {[1, 2, 3, 4].map((n) => (
-                  <div key={n} className="h-28 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
-                ))}
-              </div>
-              <div className="h-72 rounded-xl bg-slate-200/70 dark:bg-slate-800/70" />
-            </div>
+            <CaixinhaLoader
+              size="md"
+              message="Carregando caixinha"
+              subtitle="Buscando lançamentos, comprovantes e participantes..."
+              className="min-h-[340px]"
+            />
           ) : (
             <>
               {section === 'dashboard' && (
@@ -1199,7 +1203,9 @@ function MainApp() {
                       notify(notice.text ? 'Aviso publicado no quadro.' : 'Aviso removido.');
                       await refreshCaixinhas(activeCaixinha.id);
                     } catch (err) {
-                      notify(parseFirestoreErrorMessage(err), 'error');
+                      const msg = parseFirestoreErrorMessage(err);
+                      notify(msg, 'error');
+                      throw new Error(msg);
                     }
                   }}
                   onUploadReceiptForEntry={(entry) => setUploadEntry(entry)}

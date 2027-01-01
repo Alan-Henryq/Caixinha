@@ -39,6 +39,7 @@ export function NoticeBoardBanner({
   const [shareOpen, setShareOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   const currentText = caixinha.notice?.text?.trim() || '';
   const hasNotice = Boolean(currentText);
@@ -49,12 +50,14 @@ export function NoticeBoardBanner({
 
   function openEditor() {
     setDraft(currentText);
+    setSaveError('');
     setEditOpen(true);
   }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
+    setSaveError('');
     try {
       await onSaveNotice({
         text: draft.trim().slice(0, 600),
@@ -62,6 +65,8 @@ export function NoticeBoardBanner({
         updatedByName: (authorName || 'Administrador').trim().slice(0, 120),
       });
       setEditOpen(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Não foi possível salvar o aviso.');
     } finally {
       setSaving(false);
     }
@@ -69,6 +74,7 @@ export function NoticeBoardBanner({
 
   async function handleClear() {
     setSaving(true);
+    setSaveError('');
     try {
       await onSaveNotice({
         text: '',
@@ -76,6 +82,8 @@ export function NoticeBoardBanner({
         updatedByName: (authorName || 'Administrador').trim().slice(0, 120),
       });
       setEditOpen(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Não foi possível limpar o aviso.');
     } finally {
       setSaving(false);
     }
@@ -149,6 +157,11 @@ export function NoticeBoardBanner({
         maxWidth="max-w-lg"
       >
         <form onSubmit={handleSave} className="space-y-4">
+          {saveError && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              {saveError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Mensagem do aviso

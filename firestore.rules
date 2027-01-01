@@ -665,6 +665,7 @@ service cloud.firestore {
           (
             (userEmail() in existing().adminEmails || request.auth.uid in existing().adminUids) &&
             (
+              incoming().diff(existing()).affectedKeys().hasOnly(['notice', 'updatedAt']) ||
               (existing().adminPermissions.canEditPix == true &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['officialPix', 'updatedAt'])) ||
               (existing().adminPermissions.canEditRules == true &&
@@ -673,8 +674,7 @@ service cloud.firestore {
                 existing().adminPermissions.canEditPix == true &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['name', 'year', 'rules', 'officialPix', 'updatedAt'])) ||
               (existing().adminPermissions.canCloseCycle == true &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['notice', 'updatedAt'])
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
             )
           )
         );

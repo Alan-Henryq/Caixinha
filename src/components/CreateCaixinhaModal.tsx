@@ -132,6 +132,7 @@ export function CreateCaixinhaModal({
       key: pix.key.trim(),
       holderName: normalizePersonName(pix.holderName || ''),
       bankName: (pix.bankName || '').trim(),
+      agency: (pix.agency || '').trim(),
       account: (pix.account || '').trim(),
     };
 
@@ -576,68 +577,109 @@ export function CreateCaixinhaModal({
             O Administrador responsável poderá preencher ou alterar depois.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <select
-              value={pix.keyType}
-              onChange={(e) => {
-                const nextType = e.target.value as PixKeyType;
-                setPix((prev) => ({
-                  ...prev,
-                  keyType: nextType,
-                  key: formatPixKey(prev.key, nextType),
-                }));
-                setPixError('');
-              }}
-              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            >
-              <option value="random">Chave aleatória</option>
-              <option value="cpf">CPF / CNPJ</option>
-              <option value="email">E-mail</option>
-              <option value="phone">Celular</option>
-            </select>
-            <input
-              type="text"
-              inputMode={
-                pix.keyType === 'cpf'
-                  ? 'numeric'
-                  : pix.keyType === 'phone'
-                    ? 'tel'
-                    : pix.keyType === 'email'
-                      ? 'email'
-                      : 'text'
-              }
-              placeholder={getPixPlaceholder(pix.keyType)}
-              value={pix.key}
-              onChange={(e) => {
-                setPix({ ...pix, key: formatPixKey(e.target.value, pix.keyType) });
-                setPixError('');
-              }}
-              className={`sm:col-span-2 px-3 py-2 text-sm font-mono rounded-lg border bg-white dark:bg-slate-950 ${
-                pixError
-                  ? 'border-red-400 dark:border-red-700'
-                  : 'border-slate-300 dark:border-slate-700'
-              }`}
-            />
-            <input
-              type="text"
-              placeholder="Nome do titular"
-              value={pix.holderName}
-              onChange={(e) => setPix({ ...pix, holderName: formatPersonName(e.target.value) })}
-              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-            <input
-              type="text"
-              placeholder="Banco"
-              value={pix.bankName}
-              onChange={(e) => setPix({ ...pix, bankName: e.target.value })}
-              className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-            <input
-              type="text"
-              placeholder="Agência / Conta"
-              value={pix.account}
-              onChange={(e) => setPix({ ...pix, account: e.target.value })}
-              className="px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
+            <div>
+              <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+                Tipo da chave
+              </label>
+              <select
+                value={pix.keyType}
+                onChange={(e) => {
+                  const nextType = e.target.value as PixKeyType;
+                  setPix((prev) => ({
+                    ...prev,
+                    keyType: nextType,
+                    key: formatPixKey(prev.key, nextType),
+                  }));
+                  setPixError('');
+                }}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="random">Chave aleatória</option>
+                <option value="cpf">CPF / CNPJ</option>
+                <option value="email">E-mail</option>
+                <option value="phone">Celular</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+                Chave PIX
+              </label>
+              <input
+                type="text"
+                inputMode={
+                  pix.keyType === 'cpf'
+                    ? 'numeric'
+                    : pix.keyType === 'phone'
+                      ? 'tel'
+                      : pix.keyType === 'email'
+                        ? 'email'
+                        : 'text'
+                }
+                placeholder={getPixPlaceholder(pix.keyType)}
+                value={pix.key}
+                onChange={(e) => {
+                  setPix({ ...pix, key: formatPixKey(e.target.value, pix.keyType) });
+                  setPixError('');
+                }}
+                className={`w-full px-3 py-2 text-sm font-mono rounded-lg border bg-white dark:bg-slate-950 ${
+                  pixError
+                    ? 'border-red-400 dark:border-red-700'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+                Titular
+              </label>
+              <input
+                type="text"
+                placeholder="Nome completo do titular"
+                value={pix.holderName}
+                onChange={(e) => setPix({ ...pix, holderName: formatPersonName(e.target.value) })}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+                Banco
+              </label>
+              <input
+                type="text"
+                placeholder="Nome do banco"
+                value={pix.bankName}
+                onChange={(e) => setPix({ ...pix, bankName: e.target.value })}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+                  Agência
+                </label>
+                <input
+                  type="text"
+                  maxLength={30}
+                  placeholder="Ex.: 0001"
+                  value={pix.agency}
+                  onChange={(e) => setPix({ ...pix, agency: e.target.value })}
+                  className="w-full px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 dark:text-slate-400 mb-1">
+                  Conta
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  placeholder="Ex.: 12345-6"
+                  value={pix.account}
+                  onChange={(e) => setPix({ ...pix, account: e.target.value })}
+                  className="w-full px-2.5 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+            </div>
           </div>
           {pixError && (
             <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{pixError}</p>
